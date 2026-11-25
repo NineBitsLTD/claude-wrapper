@@ -12,6 +12,11 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   drag a section's top border, double-click for the default shares, heights remembered; rows of two
   or three lines; header toggles for finished entries and all
   projects, their icons showing the state; a click on a process, a subagent or an MCP server opens its details in an editor preview;
+  a subagent's details are a tree under a progress bar, as the CLI shows them: a workflow's phases → its agents
+  (queued, working, done, failed; from the workflow_progress of its task_progress events) → an agent's steps → a
+  step's input and result; an agent's plan items (TodoWrite, TaskCreate/TaskUpdate) → the steps made for each →
+  input and result, or its steps right away; the steps come from the agent's transcript (`server/agent-tasks.js`
+  stepsOf, a workflow agent's read when its node is opened), opened nodes stay open through the redraws;
   the History's search box looks through what was said in the sessions — this project's or every one's
   (`server/session-index.js`: an index in the data dir, read further as transcripts grow), in English
   too through the Translator, found English lines shown translated; a found place opens in the preview.
@@ -56,7 +61,8 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   a switch of the gear menu, makes the running Claude process reachable from the Claude app (Code) or
   claude.ai/code (the CLI's control request `remote_control`, turned on at each process's start while
   the switch is on): a line in the log gives its name, address and connection state, and messages
-  sent from there show up as the process takes them. A click on an image of the chat or of
+  sent from there show up as the process takes them (what the CLI puts into the conversation itself —
+  a background task's end, `<task-notification>` — is one line with its summary). A click on an image of the chat or of
   the message being written opens it in VS Code's image viewer (a temporary file, extension.js `openImage`).
   With the Translator extension (`ninebits.translator`, its API; extension.js `translator`) a button
   before the speaker's turns translation on and chooses the language (VS Code's or one of the list):
@@ -89,7 +95,8 @@ A chat's claude runs outside the window, in a detached holder process of its own
 (`server/run-holder.js`, spoken to over a Unix socket through `server/held-run.js`, which looks like a
 ChildProcess to `server.js`). A reload of the page or of the window leaves it working: the new page
 asks `/api/chat/attach` for its session's run and gets the message being written and the open prompts,
-then the live events. Without any client for three minutes (a window really closed) the holder ends
+then the live events; the Subagents list gets the run's working agents back from its last task list
+(`background_tasks_changed`, kept by the holder). Without any client for three minutes (a window really closed) the holder ends
 claude. When the machine slept (a late tick) the holder stops a working claude with SIGSTOP and lets it
 go on once the machine is fully awake and the API's host resolves; the page then hides the retries.
 

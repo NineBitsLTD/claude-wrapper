@@ -14,8 +14,9 @@
  *   buttons: a new window, move the history); under it the collapsible sections History (sessions of
  *   this window's folder; a click opens one in the chat, the trash moves it to the Trash; a search box
  *   through what was said in them, server/session-index.js, a found place opens in the preview),
- *   Processes and Subagents (a click opens the details in an editor preview, Preview; the cross stops
- *   it; header switches for finished entries and all projects, `filters`, their icons showing the
+ *   Processes and Subagents (a click opens the details in an editor preview, Preview; a subagent's
+ *   are a tree under a progress bar, AgentSubject: a workflow's phases, agents, their steps, a step's
+ *   input and result; an agent's plan items and steps; the cross stops it; header switches for finished entries and all projects, `filters`, their icons showing the
  *   state) and MCP Servers (McpView: those of the
  *   chat's running Claude process, managed there — sign in, reconnect, enable, disable; otherwise the
  *   last list seen, and a check). Rows have two or three lines; the open sections are polled every
@@ -792,7 +793,13 @@ async function stopProcess(p) {
 // --- Subagents: by run, nested; a click shows an agent's details ---
 
 const AGENT_STATUS = { running: t('working'), pending: t('waiting'), paused: t('paused'), completed: t('done'), failed: t('failed'), killed: t('stopped'), stopped: t('stopped') };
-const agentTitle = (a) => `${a.agent || 'agent'}${a.background ? ' ' + t('(background)') : ''}: ${a.description || t('no description')}`;
+const agentKind = (a) => a.agent || (a.kind === 'local_workflow' ? `workflow ${a.workflow || ''}`.trim() : 'agent');
+const agentTitle = (a) => `${agentKind(a)}${a.background ? ' ' + t('(background)') : ''}: ${a.description || t('no description')}`;
+/** A workflow's agents done, of those known so far: "45/57"; '' for an agent. */
+const flowCount = (a) => {
+  const rows = Object.values(a.flow?.agents || {});
+  return rows.length ? `${rows.filter((r) => r.state === 'done').length}/${rows.length}` : '';
+};
 const agentDur = (a) => fmtDur(a.usage?.duration_ms != null && a.ended ? a.usage.duration_ms : (a.ended || Date.now()) - a.started);
 
 class AgentsView extends Section {
@@ -826,7 +833,7 @@ class AgentsView extends Section {
           icon: !a.ended ? 'loading~spin' : a.status === 'completed' ? 'check' : a.status === 'failed' ? 'error' : 'circle-slash',
           cls: a.ended ? 'dim' : '',
           lines: [
-            [agentDur(a), a.model || '', u.total_tokens ? fmtTok(u.total_tokens) : '', u.tool_uses ? t('{0} actions', u.tool_uses) : '', AGENT_STATUS[a.status] || a.status].filter(Boolean).join(' · '),
+            [agentDur(a), flowCount(a), a.model || '', u.total_tokens ? fmtTok(u.total_tokens) : '', u.tool_uses ? t('{0} actions', u.tool_uses) : '', AGENT_STATUS[a.status] || a.status].filter(Boolean).join(' · '),
             !a.ended ? (a.activity || a.lastTool || '') : '',
           ],
           x: a.live ? { act: 'stop', title: t('Stop Subagent') } : null,
@@ -1058,6 +1065,34 @@ const DETAIL_CSS = `
     border-radius: 2px; cursor: pointer; font: inherit; }
   button:hover { background: var(--vscode-button-secondaryHoverBackground); }
   button.danger:hover { background: var(--vscode-inputValidation-errorBackground, #5a1d1d); }
+  /* An agent's progress and its tree. */
+  .progress { position: relative; display: flex; height: 6px; border-radius: 3px; overflow: hidden; margin: 0 0 4px;
+    background: var(--vscode-editorWidget-border, rgba(128, 128, 128, .3)); }
+  .progress .fill { background: var(--vscode-progressBar-background, #0e70c0); }
+  .progress .fail { background: var(--vscode-testing-iconFailed, #f14c4c); }
+  .progress.busy .fill { position: absolute; top: 0; bottom: 0; animation: busy 1.6s ease-in-out infinite; }
+  @keyframes busy { from { left: -30%; } to { left: 100%; } }
+  .ptext { color: var(--vscode-descriptionForeground); margin-bottom: 10px; }
+  .now { margin: 0 0 8px; }
+  .tree { margin-bottom: 14px; }
+  .tree details > summary { display: block; color: inherit; margin: 0; padding: 2px 0 2px 18px; text-indent: -18px; list-style: none; overflow-wrap: anywhere; }
+  .tree details > summary::-webkit-details-marker { display: none; }
+  .tree .tw { display: inline-block; width: 18px; text-indent: 0; color: var(--vscode-descriptionForeground); }
+  .tree .tw .codicon { transition: transform .1s; }
+  .tree details[open] > summary > .tw .codicon { transform: rotate(90deg); }
+  .tree .kids { margin-left: 5px; padding-left: 14px; border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128, 128, 128, .3)); }
+  .tree .leaf { padding: 2px 0 2px 18px; overflow-wrap: anywhere; }
+  .tree .codicon { font-size: 14px; vertical-align: -2px; text-indent: 0; } /* an inline-block would take the hanging indent in */
+  .tree .m { color: var(--vscode-descriptionForeground); font-size: .92em; }
+  .tree .lbl { color: var(--vscode-descriptionForeground); font-size: .9em; margin: 4px 0 0; }
+  .tree pre { margin: 2px 0 8px; max-height: 40vh; overflow: auto; }
+  .tree pre.err { border-left: 2px solid var(--vscode-testing-iconFailed, #f14c4c); }
+  .tree .thinking { font-style: italic; color: var(--vscode-descriptionForeground); }
+  .ti.done { color: var(--vscode-testing-iconPassed, #73c991); }
+  .ti.error { color: var(--vscode-testing-iconFailed, #f14c4c); }
+  .ti.running { color: var(--vscode-progressBar-background, #0e70c0); }
+  .ti.queued, .ti.skipped, .ti.stopped { color: var(--vscode-descriptionForeground); }
+  details.plain > summary { margin: 14px 0 4px; font-weight: 600; }
 `;
 
 const DETAIL_SCRIPT = `
@@ -1080,6 +1115,11 @@ const DETAIL_SCRIPT = `
     const b = e.target.closest('[data-act]');
     if (b) vscode.postMessage({ type: b.dataset.act });
   });
+  // A node of a tree opened or closed: the subject keeps it so through the redraws.
+  document.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d.tagName === 'DETAILS' && d.dataset.k != null) vscode.postMessage({ type: 'toggle', key: d.dataset.k, open: d.open });
+  }, true);
   vscode.postMessage({ type: 'ready' });
 `;
 
@@ -1136,7 +1176,9 @@ class Preview {
   onMessage(m) {
     if (m?.type === 'ready') return this.render();
     if (m?.type === 'refresh') return this.reload();
-    this.subject?.act(m?.type);
+    const s = this.subject, r = s?.act(m?.type, m);
+    // An act that loaded something (a node's steps) wants a redraw.
+    if (r && typeof r.then === 'function') r.then((changed) => changed && s === this.subject && this.render());
   }
 }
 
@@ -1242,15 +1284,67 @@ class ProcessSubject {
   }
 }
 
+// The agent's tree (its details): icons by state, nodes that stay open across redraws.
+const TREE_ICON = { done: 'pass-filled', error: 'error', running: 'loading~spin', queued: 'circle-large-outline', skipped: 'circle-slash', stopped: 'debug-stop' };
+const treeIcon = (state) => `<span class="ti ${state}">${codicon(TREE_ICON[state] || 'circle-large-outline')}</span>`;
+const meta = (parts) => (parts = parts.filter(Boolean)).length ? ` <span class="m">${esc(parts.join(' · '))}</span>` : '';
+const ITEM_STATE = { completed: 'done', in_progress: 'running', pending: 'queued' };
+const RANK = { running: 0, error: 1, stopped: 2, queued: 3, skipped: 4, done: 5 }; // a phase's agents in this order
+/** A progress bar: `done` (and `failed`) of `total`; `busy` — no total to measure by. */
+function progressHtml({ done = 0, failed = 0, total = 0, busy = false, text = '' }) {
+  const pct = (n) => (total ? Math.min(100, Math.round((n / total) * 100)) : 0);
+  return `<div class="progress${busy ? ' busy' : ''}"><div class="fill" style="width:${busy ? 30 : pct(done)}%"></div>` +
+    (failed && !busy ? `<div class="fail" style="width:${pct(failed)}%"></div>` : '') + `</div><div class="ptext">${esc(text)}</div>`;
+}
+/** A workflow agent's state: queued, running, done, error, skipped; stopped once the workflow ended. */
+function rowState(r, ended) {
+  if (r.state === 'done') return 'done';
+  if (r.state === 'error') return r.skipped ? 'skipped' : 'error';
+  if (ended) return 'stopped';
+  return r.state === 'start' && r.queuedAt != null && r.startedAt == null ? 'queued' : 'running';
+}
+
+/**
+ * A subagent's details: what it is, then a tree of its work under a progress bar. A workflow: its
+ * phases, their agents, an agent's steps (from its transcript, read when its node is opened), a
+ * step's input and result. An agent: the items of its plan when it keeps one (TodoWrite, TaskCreate),
+ * the steps under the item they were made for, a step's input and result; its steps right away
+ * otherwise. Opened nodes stay open as the details are redrawn.
+ */
 class AgentSubject {
-  constructor(a) { this.a = a; this.key = 'a:' + a.id; }
-  title() { return `${t('Subagent')} ${this.a.agent || ''}`.trim(); }
+  constructor(a) {
+    this.a = a;
+    this.key = 'a:' + a.id;
+    this.open = new Set();   // keys of the opened nodes
+    this.steps = new Map();  // 'self' | 'w:<agentId>' -> its steps (/api/agents/steps)
+    this.loading = new Set();
+    this.seeded = false;     // the nodes worth seeing are opened once
+  }
+  title() { return (this.isWorkflow ? t('Workflow {0}', this.a.workflow || '') : `${t('Subagent')} ${this.a.agent || ''}`).trim(); }
   live() { return !this.a.ended; }
+  get isWorkflow() { return this.a.kind === 'local_workflow'; }
   async refresh() {
     // spend=1: what the agent used, from its transcript
     const d = await getJson('/api/agents?all=1&spend=1').catch(() => null);
     const fresh = d?.agents.find((x) => x.id === this.a.id);
     if (fresh) this.a = fresh;
+    await this.loadSteps();
+  }
+  /** The steps of the agent (a workflow: of its opened agents); `only`: of that node alone. */
+  async loadSteps(only = null) {
+    const rows = Object.values(this.a.flow?.agents || {});
+    const want = this.isWorkflow ? [...this.open].filter((k) => k.startsWith('w:')) : ['self'];
+    await Promise.all(want.filter((k) => !only || k === only).map(async (k) => {
+      const agentId = k === 'self' ? '' : k.slice(2);
+      const row = rows.find((r) => r.agentId === agentId);
+      const finished = agentId ? row && (row.state === 'done' || row.state === 'error') : !!this.a.ended;
+      if (this.steps.get(k)?.final || this.loading.has(k)) return; // a finished agent's transcript doesn't change
+      this.loading.add(k);
+      try {
+        const d = await getJson(`/api/agents/steps?id=${encodeURIComponent(this.a.id)}${agentId ? '&agent=' + encodeURIComponent(agentId) : ''}`).catch(() => null);
+        if (d) this.steps.set(k, { ...d, final: finished && !d.missing });
+      } finally { this.loading.delete(k); }
+    }));
   }
   sync(view) {
     if (view !== agentsView) return false;
@@ -1259,13 +1353,22 @@ class AgentSubject {
     this.a = { ...fresh, spend: fresh.spend || this.a.spend };
     return true;
   }
+  node(key, summary, kids) {
+    return `<details data-k="${esc(key)}"${this.open.has(key) ? ' open' : ''}><summary><span class="tw">${codicon('chevron-right')}</span>${summary}</summary><div class="kids">${kids}</div></details>`;
+  }
   html() {
     const a = this.a, u = a.usage || {}, sp = a.spend;
-    let h = `<h2>${esc(a.description || t('no description'))}</h2><div class="sub">${esc([a.agent || 'agent', a.background ? t('(background)') : '', a.runPrompt ? `“${a.runPrompt}”` : ''].filter(Boolean).join(' · '))}</div>`;
+    let h = `<h2>${esc(a.description || t('no description'))}</h2><div class="sub">${esc([agentKind(a), a.background ? t('(background)') : '', a.runPrompt ? `“${a.runPrompt}”` : ''].filter(Boolean).join(' · '))}</div>`;
     h += '<div class="bar">' + (a.live ? button('stop', '✕ ' + t('Stop'), 'danger') : '') +
       (a.live && !a.background && a.toolUseId ? button('background', '⇣ ' + t('Send to the background')) : '') +
       (a.sessionId ? button('session', t('Open the session in the chat')) : '') + button('refresh', t('Refresh')) + '</div>';
-    h += table([
+    const tree = this.isWorkflow ? this.workflowTree() : this.agentTree();
+    if (a.activity && !a.ended) h += `<div class="now">${esc(t('Now'))}: ${esc(a.activity)}</div>`;
+    h += tree.progress + `<div class="tree">${tree.html}</div>`;
+    if (a.flow?.logs?.length) h += `<h3>${esc(t('Log'))}</h3><ul>${a.flow.logs.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`;
+    if (a.result) h += `<h3>${esc(t('Result'))}</h3><pre>${esc(a.result)}</pre>`;
+    if (a.error) h += `<h3 class="warn">${esc(t('Error'))}</h3><pre>${esc(a.error)}</pre>`;
+    h += `<h3>${esc(t('Details'))}</h3>` + table([
       [t('State'), AGENT_STATUS[a.status] || a.status],
       [t('Started'), new Date(a.started).toLocaleString(LOCALE)],
       [a.ended ? t('How long it worked') : t('How long it has been working'), agentDur(a)],
@@ -1276,18 +1379,143 @@ class AgentSubject {
       a.cwd ? [t('Folder'), shortPath(a.cwd)] : null,
       a.sessionId ? [t('Session'), a.sessionId] : null,
     ]);
-    if (a.activity && !a.ended) h += `<h3>${esc(t('Now'))}</h3><div>${esc(a.activity)}</div>`;
-    if (a.prompt) h += `<h3>${esc(t('Task'))}</h3><pre>${esc(a.prompt)}</pre>`;
-    if (a.steps?.length) {
-      h += `<h3>${esc(a.messages > a.steps.length ? t('Last steps ({0} of {1} messages)', a.steps.length, a.messages) : t('Last steps ({0})', a.steps.length))}</h3>`;
-      h += '<ul>' + a.steps.map((st) => `<li><b>${esc(st.name)}</b>${st.detail ? ': ' + esc(st.detail) : ''}</li>`).join('') + '</ul>';
+    if (a.prompt) {
+      h += this.isWorkflow
+        ? `<details class="plain"><summary>${esc(t('Script'))}</summary><pre>${esc(a.prompt)}</pre></details>`
+        : `<h3>${esc(t('Task'))}</h3><pre>${esc(a.prompt)}</pre>`;
     }
-    if (a.result) h += `<h3>${esc(t('Result'))}</h3><pre>${esc(a.result)}</pre>`;
-    if (a.error) h += `<h3 class="warn">${esc(t('Error'))}</h3><pre>${esc(a.error)}</pre>`;
     return h;
   }
-  act(type) {
+  /** A workflow: phases -> agents -> steps -> a step's input and result. */
+  workflowTree() {
+    const a = this.a, w = a.flow || { phases: {}, agents: {}, logs: [] }, ended = !!a.ended;
+    const rows = Object.values(w.agents).sort((x, y) => x.index - y.index);
+    const states = new Map(rows.map((r) => [r, rowState(r, ended)]));
+    const count = (st) => rows.filter((r) => states.get(r) === st).length;
+    const done = count('done'), failed = count('error'), skipped = count('skipped'), running = count('running'), queued = count('queued');
+    const phaseCount = Math.max(a.plan?.length || 0, ...Object.keys(w.phases).map(Number), ...rows.map((r) => r.phaseIndex || 0), 0);
+    const phases = [];
+    for (let i = 1; i <= phaseCount; i++) {
+      phases.push({ index: i, title: w.phases[i]?.title || a.plan?.[i - 1]?.title || t('Phase {0}', i), detail: a.plan?.[i - 1]?.detail || '', rows: rows.filter((r) => r.phaseIndex === i) });
+    }
+    const started = phases.filter((p) => p.rows.length);
+    const current = started.find((p) => p.rows.some((r) => ['running', 'queued'].includes(states.get(r)))) || started[started.length - 1];
+    const phaseState = (p) => {
+      const st = p.rows.map((r) => states.get(r));
+      if (!st.length) return ended ? (a.status === 'completed' ? 'skipped' : 'stopped') : 'queued';
+      if (st.includes('running')) return 'running';
+      if (st.includes('queued')) return ended ? 'stopped' : 'running';
+      if (st.includes('stopped')) return 'stopped';
+      return st.includes('error') ? 'error' : 'done';
+    };
+    if (!this.seeded && rows.length) {
+      this.seeded = true;
+      if (current) this.open.add('p:' + current.index);
+    }
+    const tokens = rows.reduce((n, r) => n + (r.tokens || 0), 0), calls = rows.reduce((n, r) => n + (r.toolCalls || 0), 0);
+    const text = [
+      t('{0} of {1} agents done', done, rows.length),
+      failed && t('{0} failed', failed), running && t('{0} working', running), queued && t('{0} queued', queued),
+      !ended && current && phaseCount > 1 && t('phase {0} of {1}: {2}', current.index, phaseCount, current.title),
+      tokens && `${fmtTok(tokens)} ${t('tokens')}`, calls && t('{0} actions', calls),
+    ].filter(Boolean).join(' · ');
+    const all = a.status === 'completed' && !rows.length;
+    const progress = progressHtml({ done: all ? 1 : done + skipped, failed, total: all ? 1 : rows.length, busy: !rows.length && !ended, text });
+
+    const agentNode = (r) => {
+      const st = states.get(r);
+      const summary = `${treeIcon(st)} ${esc(r.label || '#' + r.index)}` +
+        meta([r.agentType, r.model, r.tokens && `${fmtTok(r.tokens)} ${t('tokens')}`, r.toolCalls && t('{0} actions', r.toolCalls), r.durationMs != null && fmtDur(r.durationMs)]) +
+        (st === 'error' && r.error ? ` <span class="warn">— ${esc(r.error)}</span>` : '');
+      if (!r.agentId) return `<div class="leaf">${summary}</div>`;
+      const k = 'w:' + r.agentId;
+      let kids = '';
+      if (r.prompt) kids += `<div class="lbl">${esc(t('Task'))}</div><pre>${esc(r.prompt)}</pre>`;
+      if (this.open.has(k)) kids += this.stepsHtml(k, this.steps.get(k), st === 'stopped');
+      if (r.result) kids += `<div class="lbl">${esc(t('Result'))}</div><pre>${esc(r.result)}</pre>`;
+      return this.node(k, summary, kids);
+    };
+    let html = '';
+    for (const p of phases) {
+      const st = phaseState(p), n = p.rows.filter((r) => states.get(r) === 'done').length, bad = p.rows.filter((r) => states.get(r) === 'error').length;
+      const summary = `${treeIcon(st)} <b>${esc(p.title)}</b>` + meta([p.rows.length && `${n}/${p.rows.length}`, bad && t('{0} failed', bad), p.detail]);
+      // Those working, failed or waiting first (as the CLI shows a phase), then the done ones, each in order.
+      const kids = [...p.rows].sort((x, y) => (RANK[states.get(x)] ?? 9) - (RANK[states.get(y)] ?? 9) || x.index - y.index);
+      html += p.rows.length ? this.node('p:' + p.index, summary, kids.map(agentNode).join('')) : `<div class="leaf">${summary}</div>`;
+    }
+    html += rows.filter((r) => !(r.phaseIndex >= 1 && r.phaseIndex <= phaseCount)).map(agentNode).join('');
+    return { progress, html: html || `<div class="note">${esc(t('No agents yet'))}</div>` };
+  }
+  /** An agent: its plan's items -> steps (or its steps right away) -> a step's input and result. */
+  agentTree() {
+    const a = this.a, d = this.steps.get('self');
+    if (!d || d.missing) {
+      // No transcript (yet): what its events told.
+      const progress = progressHtml({ done: a.ended ? 1 : 0, total: 1, busy: !a.ended, text: a.steps?.length ? t('{0} actions', a.usage?.tool_uses || a.steps.length) : '' });
+      const html = a.steps?.length
+        ? '<ul>' + a.steps.map((st) => `<li><b>${esc(st.name)}</b>${st.detail ? ': ' + esc(st.detail) : ''}</li>`).join('') + '</ul>'
+        : `<div class="note">${esc(d ? t('No transcript of this agent yet') : t('Loading…'))}</div>`;
+      return { progress, html };
+    }
+    const steps = d.steps.filter((s) => !s.plan), items = d.items || [], stopped = !!a.ended;
+    const actions = steps.filter((s) => s.kind === 'tool').length + (d.earlier || 0);
+    let html = d.earlier ? `<div class="note">${esc(t('{0} earlier steps are not shown', d.earlier))}</div>` : '';
+    let progress;
+    if (items.length) {
+      const doneN = items.filter((i) => i.status === 'completed').length;
+      progress = progressHtml({ done: doneN, total: items.length, text: [t('{0} of {1} plan items done', doneN, items.length), t('{0} actions · {1} requests', actions, d.requests)].join(' · ') });
+      if (!this.seeded) {
+        this.seeded = true;
+        const cur = items.find((i) => i.status === 'in_progress');
+        if (cur) this.open.add('i:' + cur.id);
+      }
+      const ids = new Set(items.map((i) => i.id));
+      const outside = steps.filter((s) => !ids.has(s.item));
+      if (outside.length) html += this.node('i:', `${codicon('list-unordered')} ${esc(t('Outside the plan'))}` + meta([t('{0} steps', outside.length)]), outside.map((s) => this.stepHtml('self', s, stopped)).join(''));
+      for (const it of items) {
+        const kids = steps.filter((s) => s.item === it.id);
+        const st = it.status === 'in_progress' && stopped ? 'stopped' : ITEM_STATE[it.status] || 'queued';
+        html += this.node('i:' + it.id, `${treeIcon(st)} ${esc(it.subject)}` + meta([kids.length && t('{0} steps', kids.length)]),
+          kids.map((s) => this.stepHtml('self', s, stopped)).join('') || `<div class="leaf note">${esc(t('No steps yet'))}</div>`);
+      }
+    } else {
+      progress = progressHtml({ done: a.ended ? 1 : 0, failed: a.status === 'failed' ? 1 : 0, total: 1, busy: !a.ended, text: t('{0} actions · {1} requests', actions, d.requests) });
+      html += steps.map((s) => this.stepHtml('self', s, stopped)).join('') || `<div class="note">${esc(t('No steps yet'))}</div>`;
+    }
+    return { progress, html };
+  }
+  /** A workflow agent's steps, under its node. */
+  stepsHtml(k, d, stopped) {
+    if (!d) return `<div class="leaf note">${esc(t('Loading…'))}</div>`;
+    if (d.missing) return `<div class="leaf note">${esc(t('No transcript of this agent yet'))}</div>`;
+    const steps = d.steps.filter((s) => !s.plan);
+    return `<div class="lbl">${esc(t('{0} actions · {1} requests', steps.filter((s) => s.kind === 'tool').length + (d.earlier || 0), d.requests))}</div>` +
+      (steps.map((s) => this.stepHtml(k, s, stopped)).join('') || `<div class="leaf note">${esc(t('No steps yet'))}</div>`);
+  }
+  /** One step: a tool call (its input and result inside), a text or thinking of the agent. */
+  stepHtml(prefix, s, stopped) {
+    const k = `${prefix}/${s.id}`;
+    if (s.kind !== 'tool') {
+      const ic = codicon(s.kind === 'text' ? 'comment' : 'lightbulb'), first = s.text.split('\n')[0];
+      if (first.length <= 200 && first === s.text) return `<div class="leaf ${s.kind}">${ic} ${esc(s.text)}</div>`;
+      return this.node(k, `${ic} <span class="${s.kind}">${esc(first.slice(0, 200))}…</span>`, `<pre>${esc(s.text)}</pre>`);
+    }
+    const st = s.state === 'running' && stopped ? 'stopped' : s.state;
+    const ms = s.ts && s.ended ? Date.parse(s.ended) - Date.parse(s.ts) : 0, took = ms >= 1000 ? fmtDur(ms) : '';
+    const summary = `${treeIcon(st)} <b>${esc(s.name)}</b> <span class="d">${esc(s.detail)}</span>` + meta([took]);
+    const body = (s.input ? `<div class="lbl">${esc(t('Input'))}</div><pre>${esc(s.input)}</pre>` : '') +
+      (s.result != null ? `<div class="lbl">${esc(t('Result'))}</div><pre class="res${s.state === 'error' ? ' err' : ''}">${esc(s.result)}</pre>` : `<div class="note">${esc(t('No result yet'))}</div>`);
+    return this.node(k, summary, body);
+  }
+  act(type, m) {
     const a = this.a;
+    if (type === 'toggle' && m?.key) {
+      if (m.open) this.open.add(m.key);
+      else this.open.delete(m.key);
+      // A workflow agent opened for the first time: its steps, then a redraw.
+      if (m.open && m.key.startsWith('w:') && !this.steps.has(m.key)) return this.loadSteps(m.key).then(() => true);
+      return;
+    }
     if (type === 'stop') stopAgent(a);
     else if (type === 'session' && a.sessionId) openSessionInChat(a.sessionId, a.runPrompt || '');
     else if (type === 'background') {

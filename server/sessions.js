@@ -350,13 +350,25 @@ async function findSessionFile(sessionId) {
   return null;
 }
 
-/** The transcript of one of a session's subagents (<session>/subagents/agent-<id>.jsonl), or null. */
+/**
+ * The transcript of one of a session's subagents (<session>/subagents/agent-<id>.jsonl, a workflow's
+ * agents one level further), or null.
+ */
 async function subagentFile(sessionId, agentId) {
   if (!/^[\w-]{1,64}$/.test(agentId || '')) return null;
   const file = await findSessionFile(sessionId || '');
   if (!file) return null;
-  const sub = path.join(file.slice(0, -'.jsonl'.length), 'subagents', `agent-${agentId}.jsonl`);
-  return (await fsp.stat(sub).then((s) => s.isFile(), () => false)) ? sub : null;
+  const dir = path.join(file.slice(0, -'.jsonl'.length), 'subagents');
+  const isFile = (f) => fsp.stat(f).then((s) => s.isFile(), () => false);
+  const sub = path.join(dir, `agent-${agentId}.jsonl`);
+  if (await isFile(sub)) return sub;
+  // A workflow's agents: subagents/workflows/<workflow run>/agent-<id>.jsonl
+  const runs = await fsp.readdir(path.join(dir, 'workflows')).catch(() => []);
+  for (const run of runs) {
+    const f = path.join(dir, 'workflows', run, `agent-${agentId}.jsonl`);
+    if (await isFile(f)) return f;
+  }
+  return null;
 }
 
 /**

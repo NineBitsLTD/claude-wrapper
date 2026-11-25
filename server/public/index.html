@@ -5170,14 +5170,36 @@
     else if (!note && n) n.remove();
   }
 
+  // Who may have typed a message the page didn't send (the replay's origin.kind; none: a person).
+  const PERSON_ORIGINS = new Set(['human', 'person', 'remote', 'bridge']);
+  const NOTICE_ICONS = { completed: '✓', failed: '✗', killed: '⏹', stopped: '⏹' };
+
   /**
-   * A message this page didn't send — from the Claude app or claude.ai/code (Remote Control): its
-   * bubble, marked; a waiting process is working again.
+   * The CLI's notes of background tasks that ended (<task-notification>, put into the conversation
+   * for Claude): one line each — the summary, its details in the tooltip.
+   */
+  function taskNotices(text) {
+    const found = [...text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)];
+    for (const [, body] of found) {
+      const tag = (name) => (new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1] || '').trim();
+      const status = tag('status');
+      const line = el('div', 'status task-notice', `${NOTICE_ICONS[status] || '•'} ${tag('summary') || tl('A background task: {0}', status || '?')}`);
+      line.title = [tag('task-id'), tag('output-file')].filter(Boolean).join('\n');
+    }
+    return found.length > 0;
+  }
+
+  /**
+   * A message this page didn't send. From the Claude app or claude.ai/code (Remote Control): its
+   * bubble, marked; a waiting process is working again. The CLI's own (a background task's end and
+   * the like): a line at most.
    */
   function foreignMessage(ev, state) {
     const c = ev.message?.content;
     const text = (typeof c === 'string' ? c : (c || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n')).trim();
     if (!text) return;
+    if (taskNotices(text)) return;
+    if (ev.isSynthetic || (ev.origin?.kind && !PERSON_ORIGINS.has(ev.origin.kind)) || text.startsWith('<')) return;
     const bubble = el('div', 'msg user', text);
     bubble.append(Object.assign(document.createElement('div'), { className: 'queue-note', textContent: '📱 ' + tl('sent from the Claude app') }));
     decorateUserBubble(bubble, { uuid: ev.uuid, ts: new Date().toISOString() });

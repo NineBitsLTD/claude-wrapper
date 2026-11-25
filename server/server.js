@@ -408,7 +408,12 @@ function adopt(record) {
       run.idle = !state.busy;
       run.paused = !!state.paused;
       wireRun(run, record.runId);
-      if (state.tasks) onCliEvent(run, JSON.parse(state.tasks));
+      if (state.tasks) {
+        // Its tasks as last listed: the run's agent count, and its subagents for the list again.
+        const ev = JSON.parse(state.tasks);
+        onCliEvent(run, ev);
+        agentTasks.onEvent(record.runId, run, ev);
+      }
       for (const line of state.open) cliControl.onEvent(run, JSON.parse(line));
       child.flow();
       if (run.idle && run.agents === 0) waitForNext(run);
@@ -1484,6 +1489,14 @@ async function route(req, res) {
       runInfo[a.runId] ??= { prompt: a.runPrompt, sessionId: r?.sessionId || a.sessionId, cwd: a.cwd, alive: !!r && r.child.exitCode === null, waiting: !!r?.waiting };
     }
     return sendJson(res, 200, { agents: list.map((a) => ({ ...a, live: alive(a) })), runs: runInfo });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/agents/steps') {
+    // An agent's steps and plan from its transcript; `agent`: one of a workflow's agents (its agentId).
+    const a = agentTasks.get(url.searchParams.get('id') || '');
+    if (!a) return sendJson(res, 404, { error: 'No such agent' });
+    const agentId = url.searchParams.get('agent') || '';
+    if (agentId && !Object.values(a.flow?.agents || {}).some((r) => r.agentId === agentId)) return sendJson(res, 404, { error: 'No such agent' });
+    return sendJson(res, 200, (await agentTasks.stepsOf(a, agentId)) || { steps: [], items: [], requests: 0, earlier: 0, missing: true });
   }
   if (req.method === 'POST' && url.pathname === '/api/chat/control') {
     return handleChatControl(req, res);
