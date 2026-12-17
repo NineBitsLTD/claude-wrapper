@@ -59,6 +59,7 @@ const sessions = require('./sessions');
 const { ProcessRegistry, cleanEnv } = require('./processes');
 const cliModels = require('./cli-models');
 const agentTasks = require('./agent-tasks');
+const account = require('./account');
 const { handleFsOp, handleUpload } = require('./fileops');
 const { handleSearch } = require('./search');
 const { readAudioTags, readAudioCover } = require('./audio-tags');
@@ -215,6 +216,9 @@ async function handleChat(req, res) {
     } else {
       args.push('--resume', body.sessionId);
     }
+    // A session begun under another account: the CLI refuses to send its history with this one
+    // until the user agrees (the page's button under that error).
+    if (body.allowAccountSwitch === true) args.push('--allow-account-switch');
   }
   if (body.permissionMode) {
     if (!PERMISSION_MODES.has(body.permissionMode)) return sendJson(res, 400, { error: 'Bad permissionMode' });
@@ -1346,6 +1350,11 @@ async function route(req, res) {
       cwd: WORK_DIR, home: os.homedir(), tts: false, term: false,
       models: cliModels.list(), defaultModel: cliModels.defaultModel(),
     });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/account') {
+    // Who Claude Code works as (account.js). Signing in and out is the extension's, not a route's.
+    return account.status({ claudeBin: CLAUDE_BIN, env: cleanEnv() }, { fresh: url.searchParams.get('fresh') === '1' })
+      .then((d) => sendJson(res, 200, d), (e) => sendJson(res, 502, { error: e.message }));
   }
   if (req.method === 'POST' && url.pathname === '/api/fsop') {
     return handleFsOp(req, res, { resolveDir, readJsonBody, sendJson });

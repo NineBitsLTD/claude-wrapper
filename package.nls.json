@@ -4,6 +4,8 @@
   "view.chat": "Chat",
   "cmd.refresh": "Refresh",
   "cmd.newChat": "New Chat",
+  "cmd.login": "Sign In to Claude or Change the Account…",
+  "cmd.logout": "Sign Out of the Claude Account…",
   "cmd.openProject": "Open Project",
   "cmd.openProjectNewWindow": "Open in New Window",
   "cmd.relinkProject": "Move History to Another Folder…",

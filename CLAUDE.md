@@ -50,7 +50,7 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
 - `server/public/index.html` — the chat page. In the extension it is loaded right into the webview
   (extension.js chatHtml: a CSP with nonces, `window.CW` = { embed: 'vscode', cwd, lang }); there it
   hides everything but the chat column (VS Code has the explorer, editor, terminal) and moves the
-  voice/microphone/settings buttons into the chat head after the permission mode; its speech and
+  voice/microphone/settings/account buttons into the chat head after the permission mode; its speech and
   its microphone go through the extension to TTS / STT Aloud (extension.js `aloud`). While it
   speaks, a player over the message box goes by phrases, pauses and stops; thinking is read as it
   comes in, sentence by sentence; a speaker on the message or thinking block under the pointer reads
@@ -62,7 +62,15 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   claude.ai/code (the CLI's control request `remote_control`, turned on at each process's start while
   the switch is on): a line in the log gives its name, address and connection state, and messages
   sent from there show up as the process takes them (what the CLI puts into the conversation itself —
-  a background task's end, `<task-notification>` — is one line with its summary). A click on an image of the chat or of
+  a background task's end, `<task-notification>` — is one line with its summary). The account Claude
+  Code works under is an icon after the settings' (its e-mail, plan and organization under the
+  pointer; its menu signs out or, signed out, in); /login and /logout in the chat and two commands of
+  the palette do the same, /login also changes the account. It is the CLI's own `claude auth status |
+  login | logout` (`server/account.js`, extension.js `account`), one account for the whole Mac, looked
+  at again when the window gets the focus; when it has changed, the chat's waiting process ends, so the
+  next message starts under the new one. A session begun under another organization's account is
+  refused by the CLI until the user agrees (a button under the error, `--allow-account-switch`).
+  A click on an image of the chat or of
   the message being written opens it in VS Code's image viewer (a temporary file, extension.js `openImage`).
   With the Translator extension (`ninebits.translator`, its API; extension.js `translator`) a button
   before the speaker's turns translation on and chooses the language (VS Code's or one of the list):

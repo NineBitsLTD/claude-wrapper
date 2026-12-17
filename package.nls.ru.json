@@ -4,6 +4,8 @@
   "view.chat": "Чат",
   "cmd.refresh": "Обновить",
   "cmd.newChat": "Новый чат",
+  "cmd.login": "Войти в Claude или сменить пользователя…",
+  "cmd.logout": "Выйти из учётной записи Claude…",
   "cmd.openProject": "Открыть проект",
   "cmd.openProjectNewWindow": "Открыть в новом окне",
   "cmd.relinkProject": "Перенести историю в другую папку…",

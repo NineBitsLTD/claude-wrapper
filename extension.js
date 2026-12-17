@@ -25,15 +25,17 @@
  *   gives it { embed: 'vscode', cwd, lang }, public/vscode-shim.js its channel to this side and its
  *   fetch('/api/...') bridge (messages 'http' / 'httpAbort' / 'httpReset', answers streamed back).
  *   Other messages: page -> extension { source: 'claude-wrapper', type: 'ready' | 'state' |
- *   'mcp' | 'tts' | 'stt' | 'translate' | 'audioOut' | 'openFile' | 'openImage' | 'showView' }, extension -> page { target:
+ *   'mcp' | 'tts' | 'stt' | 'translate' | 'audioOut' | 'openFile' | 'openImage' | 'showView' | 'account' }, extension -> page { target:
  *   'claude-wrapper', type: 'setProject' | 'loadSession' | 'newChat' | 'stop' | 'finish' | 'tts' |
- *   'ttsInfo' | 'stt' | 'translate' | 'translatorInfo' | 'audioOut' | 'windowFocus' }. 'translate' goes
+ *   'ttsInfo' | 'stt' | 'translate' | 'translatorInfo' | 'audioOut' | 'windowFocus' | 'account' }. 'translate' goes
  *   through the Translator extension when it is installed (`translator`). 'tts' is the chat's speech and 'stt' its
  *   microphone, both through the TTS / STT Aloud extension when it is installed (`aloud`);
  *   'audioOut' names the Mac's sound output (headphones or speakers, for listening while it speaks); the
  *   page's state carries `busy` (opening another folder while Claude works asks first,
  *   whenChatMayLeave) and `runId` (its live Claude process, whose MCP servers the side bar
- *   manages); 'mcp' is the servers a process reported at start.
+ *   manages); 'mcp' is the servers a process reported at start. 'account' tells the page who Claude
+ *   Code works as (the icon in the chat's head) and asks this side to sign in, sign out or look
+ *   again (`account`): the CLI's own `claude auth`, server/account.js.
  * - Language: English by default, Russian or Ukrainian when that is VS Code's display language. The manifest
  *   strings come from package.nls*.json, this file's from l10n/bundle.l10n.*.json (vscode.l10n.t),
  *   and the page gets window.CW.lang (its own dictionary: public/i18n.js).
@@ -48,6 +50,8 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 
 const POLL_MS = 3000;
+const LOGIN_WAIT_MS = 10 * 60000; // a sign-in left unfinished in the browser ends
+const ACCOUNT_EVERY_MS = 60000;   // the account is looked at again on a focus not sooner than this
 const PUBLIC_DIR = path.join(__dirname, 'server', 'public');
 
 const t = vscode.l10n.t;
@@ -1742,6 +1746,111 @@ const aloud = {
   },
 };
 
+/** An account in a few words: its e-mail, or what there is without one (an API key). */
+const accountName = (a) => a.email || a.org || ({ api_key: t('API key'), api_key_helper: t('API key'), oauth_token: t('OAuth token'), third_party: t('a cloud provider') })[a.method] || a.method;
+
+/**
+ * The account Claude Code works under on this Mac, through the CLI (server/account.js): the icon
+ * in the chat's head shows it, its menu, /login, /logout and the commands Sign In and Sign Out
+ * change it. It may change elsewhere too — in a terminal, in another window: it is looked at again
+ * when this window gets the focus. The chat is told when it is another one:
+ * its waiting process was started under the old one.
+ */
+const account = {
+  info: null,    // { loggedIn, email, org, plan, method }; null — not known yet
+  session: null, // the sign-in under way (server/account.js login)
+  url: '',       // its address, for a browser that didn't open
+  at: 0,
+  get cli() { return require('./server/account.js'); },
+  get opts() { return { claudeBin: process.env.CLAUDE_BIN || 'claude', env: require('./server/processes.js').cleanEnv() }; },
+  key: (a) => (a?.loggedIn ? [a.method, a.email, a.org].join('|') : ''),
+  async refresh(fresh = false) {
+    this.at = Date.now();
+    try {
+      this.set(await this.cli.status(this.opts, { fresh }));
+    } catch (e) {
+      console.warn(`[claude-wrapper] claude auth status: ${e.message}`); // what was known stays
+    }
+  },
+  /** `out`: signed out here. Seen signed out by itself it is no change for the chat's process: it may be a locked Keychain. */
+  set(info, { out = false } = {}) {
+    const was = this.info;
+    this.info = info;
+    if (was && JSON.stringify(was) === JSON.stringify(info)) return;
+    const changed = out || (!!was && info.loggedIn && this.key(was) !== this.key(info));
+    chat?.post({ type: 'account', info, changed });
+  },
+  act(op) {
+    const run = { login: () => this.login(), logout: () => this.logout(), check: () => this.refresh(true) }[op];
+    run?.().catch((e) => vscode.window.showErrorMessage(e.message || String(e)));
+  },
+  async login() {
+    if (this.session) return vscode.window.showInformationMessage(t('Signing in is already under way — finish it in the browser'));
+    const known = this.info?.loggedIn ? accountName(this.info) : '';
+    const pick = await vscode.window.showQuickPick([
+      { kindOf: 'claudeai', label: t('Claude subscription'), description: 'Pro, Max, Team, Enterprise' },
+      { kindOf: 'console', label: 'Anthropic Console', description: t('billing by API usage') },
+      { kindOf: 'sso', label: 'SSO', description: t('the organization’s single sign-on') },
+    ], {
+      title: known ? t('Change the Claude account (now {0})', known) : t('Sign in to Claude'),
+      placeHolder: t('The account is one for the whole Mac: every window and the terminal'),
+    });
+    if (!pick || this.session) return;
+    this.url = '';
+    const session = (this.session = this.cli.login(this.opts, {
+      kind: pick.kindOf, onUrl: (url) => { this.url = url; },
+      onProblem: async (text) => {
+        const again = t('Enter the Code…');
+        if (await vscode.window.showWarningMessage(text, again) === again) this.enterCode();
+      },
+    }));
+    try {
+      const info = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Finish signing in to Claude in the browser'), cancellable: true }, (progress, token) => {
+        progress.report({ message: t('The browser did not open? [Copy the link]({0}). It shows a code? [Enter the code]({1})', 'command:claudeWrapper.loginLink', 'command:claudeWrapper.loginCode') });
+        token.onCancellationRequested(() => session.cancel());
+        const timer = setTimeout(() => session.cancel(), LOGIN_WAIT_MS);
+        return session.done.finally(() => clearTimeout(timer));
+      });
+      if (!info) return; // cancelled
+      this.set(info);
+      if (info.loggedIn) vscode.window.showInformationMessage(t('Signed in to Claude: {0}', accountName(info)));
+      else vscode.window.showErrorMessage(t('Could not sign in: {0}', t('the CLI still says nobody is signed in')));
+    } catch (e) {
+      vscode.window.showErrorMessage(t('Could not sign in: {0}', e.message));
+    } finally {
+      this.session = null;
+    }
+  },
+  async copyLink() {
+    if (!this.session || !this.url) return;
+    await vscode.env.clipboard.writeText(this.url);
+    vscode.window.setStatusBarMessage(t('The sign-in link is copied'), 4000);
+  },
+  async enterCode() {
+    const session = this.session;
+    if (!session) return;
+    const code = await vscode.window.showInputBox({ title: t('Sign in to Claude'), prompt: t('The code the sign-in page shows'), password: true, ignoreFocusOut: true });
+    if (code?.trim() && this.session === session) session.code(code);
+  },
+  async logout() {
+    if (!this.info?.loggedIn) return vscode.window.showInformationMessage(t('Not signed in to Claude'));
+    const yes = t('Sign Out');
+    const choice = await vscode.window.showWarningMessage(t('Sign out of the Claude account {0}?', accountName(this.info)), {
+      modal: true, detail: t('Claude Code signs out on the whole Mac: the chats of every window and the terminal stop answering until the next sign-in. Sessions and settings stay.'),
+    }, yes);
+    if (choice !== yes) return;
+    if (!(await whenChatMayLeave(t('Signing out interrupts it.')))) return;
+    try {
+      const info = await this.cli.logout(this.opts);
+      this.set(info, { out: !info.loggedIn });
+      if (info.loggedIn) vscode.window.showWarningMessage(t('Claude Code is still signed in ({0}): an API key or a token in its settings or environment', accountName(info)));
+      else vscode.window.showInformationMessage(t('Signed out of the Claude account'));
+    } catch (e) {
+      vscode.window.showErrorMessage(t('Could not sign out: {0}', e.message));
+    }
+  },
+};
+
 class ChatView {
   constructor() {
     this.view = null;
@@ -1898,6 +2007,9 @@ class ChatView {
       this.postTtsInfo();
       this.postTranslatorInfo();
       this.post({ type: 'windowFocus', focused: vscode.window.state.focused });
+      if (account.info) this.post({ type: 'account', info: account.info });
+    } else if (m.type === 'account') {
+      account.act(m.op);
     } else if (m.type === 'tts') {
       this.speech(m);
     } else if (m.type === 'translate') {
@@ -2037,7 +2149,10 @@ function activate(context) {
   aloud.onChange = () => chat.postTtsInfo();
   context.subscriptions.push(vscode.extensions.onDidChange(() => { aloud.reset(); chat.postTtsInfo(); translator.reset(); chat.postTranslatorInfo(); }), { dispose: () => { aloud.reset(); translator.reset(); } });
   translator.onChange = () => chat.postTranslatorInfo();
-  context.subscriptions.push(vscode.window.onDidChangeWindowState((state) => chat.post({ type: 'windowFocus', focused: state.focused })));
+  context.subscriptions.push(vscode.window.onDidChangeWindowState((state) => {
+    chat.post({ type: 'windowFocus', focused: state.focused });
+    if (state.focused && Date.now() - account.at > ACCOUNT_EVERY_MS) account.refresh(true);
+  }));
 
   historyView = new HistoryView();
   processesView = new ProcessesView();
@@ -2064,6 +2179,11 @@ function activate(context) {
   const cmd = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
   cmd('claudeWrapper.refresh', () => sidebar.refresh(true));
   cmd('claudeWrapper.newChat', async () => { await chat.reveal(); chat.post({ type: 'newChat' }); });
+  cmd('claudeWrapper.login', () => account.login());
+  cmd('claudeWrapper.logout', () => account.logout());
+  cmd('claudeWrapper.loginLink', () => account.copyLink()); // the links of the sign-in's notification
+  cmd('claudeWrapper.loginCode', () => account.enterCode());
+  account.refresh();
   cmd('claudeWrapper.openProject', openProject);
   cmd('claudeWrapper.openProjectNewWindow', (p) => p?.cwd && vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(p.cwd), { forceNewWindow: true }));
   cmd('claudeWrapper.relinkProject', (p) => p?.dir && relinkProject(p));
@@ -2078,6 +2198,7 @@ function deactivate() {
   // reload comes back in seconds, a closed window never: run-holder.js), the registry is saved.
   aloud.stop();
   chat?.stopMic();
+  account.session?.cancel();
   server?.stop();
 }
 

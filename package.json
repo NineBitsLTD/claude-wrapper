@@ -77,6 +77,18 @@
         "category": "Claude Wrapper"
       },
       {
+        "command": "claudeWrapper.login",
+        "title": "%cmd.login%",
+        "icon": "$(sign-in)",
+        "category": "Claude Wrapper"
+      },
+      {
+        "command": "claudeWrapper.logout",
+        "title": "%cmd.logout%",
+        "icon": "$(sign-out)",
+        "category": "Claude Wrapper"
+      },
+      {
         "command": "claudeWrapper.openProject",
         "title": "%cmd.openProject%",
         "category": "Claude Wrapper"

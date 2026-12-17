@@ -415,6 +415,7 @@
     background: none; border: none; border-radius: 8px; color: var(--muted); cursor: pointer;
   }
   .act-btn:hover { background: var(--user-bg); color: var(--text); }
+  .act-btn.signed-out { color: var(--vscode-editorWarning-foreground, #cca700); }
   .act-btn.on { color: var(--text); background: var(--user-bg); }
   .act-btn.on::before { content: ''; position: absolute; left: -6px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--accent); }
   .act-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -721,6 +722,10 @@
   <span class="voice-wrap">
     <button class="act-btn" id="settingsBtn" type="button" title="Chat settings" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <div class="menu" id="settingsMenu" hidden></div>
+  </span>
+  <span class="voice-wrap">
+    <button class="act-btn" id="accountBtn" type="button" title="Claude account" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.2 3.6-6.5 8-6.5s8 2.3 8 6.5"/></svg></button>
+    <div class="menu" id="accountMenu" hidden></div>
   </span>
   <span class="voice-wrap">
     <button class="act-btn" id="voiceBtn" type="button" title="Voice settings" aria-haspopup="true" aria-expanded="false"></button>
@@ -1085,6 +1090,10 @@
     resume: tl('continue a past session'),
     project: tl('choose the project folder'),
     clear: tl('start a new chat'),
+    ...(HOST_ORIGIN ? {
+      login: tl('sign in to Claude, or change the account'),
+      logout: tl('sign out of the Claude account'),
+    } : {}),
     help: tl('list of commands'),
   };
   // The CLI's slash commands: [{ name, description, argumentHint }] from the `initialize` answer
@@ -1356,11 +1365,15 @@
   // The name of Claude Code's history dir for a folder (~/.claude/projects/<it>), as sessions.js.
   const encodeProjectDir = (p) => p.replace(/[^a-zA-Z0-9]/g, '-');
 
+  /** What the extension follows between renderMeta calls: `busy` and the live process. */
+  const hostKey = () => `${busy()}|${liveRun()}`;
+  let hostTold = ''; // as last reported (a turn may be over before anyone looks)
   function renderMeta() {
     $('projectsTitle').textContent = tl('Projects') + ' · ' + (cwd ? cwd.split('/').filter(Boolean).pop() || '/' : '…');
     $('projectsTitle').title = cwd;
     metaEl.textContent = `${shortPath(cwd)} · ${sessionId ? (sessionTitle || tl('session {0}', sessionId.slice(0, 8))) : tl('new session')}`;
     metaEl.title = sessionId || '';
+    hostTold = hostKey();
     toHost({ type: 'state', cwd, sessionId, title: sessionTitle || '', busy: busy(), runId: liveRun() });
     $('chatTitle').textContent = sessionId ? (sessionTitle || tl('Session {0}', sessionId.slice(0, 8))) : tl('New chat');
     $('chatTitle').title = sessionId ? `${sessionTitle || tl('Session')} · ${sessionId}` : '';
@@ -5666,7 +5679,7 @@
           break;
         }
         state.failed = !!ev.is_error; // a run can have several results (queued messages): the last one counts
-        if (ev.is_error) el('div', 'error', ev.result || ev.subtype || tl('Error'));
+        if (ev.is_error) account.offer(el('div', 'error', ev.result || ev.subtype || tl('Error')), state);
         // Slash commands (e.g. /context, /usage) print their output only into `result`.
         else if (!state.hadText && ev.result) el('div', 'msg assistant').innerHTML = renderMarkdown(ev.result);
         const cost = ev.total_cost_usd != null ? ` · $${ev.total_cost_usd.toFixed(4)}` : '';
@@ -5691,7 +5704,7 @@
         break;
       case 'wrapper_error':
         state.failed = true;
-        el('div', 'error', ev.message);
+        account.offer(el('div', 'error', ev.message), state);
         break;
     }
   }
@@ -5709,7 +5722,7 @@
     pendingFork = null;
     const state = { textEl: null, text: '', hadText: false, requestedMode: modeEl.value, permissionMode: null,
       startedAt: Date.now(), failed: false, aborted: false, firstBubble: bubble,
-      newSession: !sessionId || !!fork, firstPrompt: prompt };
+      newSession: !sessionId || !!fork, firstPrompt: prompt, firstImages: images };
     currentState = state;
     spinner.start();
     await followRun(async () => {
@@ -5721,7 +5734,7 @@
           prompt: wire, sessionId, cwd, permissionMode: modeEl.value, model: model || undefined,
           effort: effort || undefined, ultracode: ultracode || undefined, thinking: settings.get('thinking'),
           images: images.length ? images.map(({ media_type, data }) => ({ media_type, data })) : undefined,
-          forkAt: fork?.uuid,
+          forkAt: fork?.uuid, allowAccountSwitch: account.agreed(sessionId) || undefined,
         }),
         signal: controller.signal,
       });
@@ -5789,6 +5802,7 @@
         state.thinkEl = null;
       }
       controller = null;
+      account.settle();
       runId = null;
       runPid = null;
       applied = null;
@@ -5849,6 +5863,7 @@
       announceFinished(state);
       state.announced = true;
     }
+    account.settle();
   }
 
   /** The waiting process is working again: a new turn of the same send() state. */
@@ -6006,6 +6021,8 @@
       } else sidePanel.show('projects');
     } else if (name === 'clear') {
       $('newChat').click();
+    } else if (name === 'login' || name === 'logout') {
+      account.ask(name);
     } else if (name === 'help') {
       const local = Object.entries(LOCAL_COMMANDS).map(([k, v]) => `\`/${k}\` — ${v}`).join('\n');
       el('div', 'msg assistant').innerHTML = renderMarkdown(
@@ -6285,6 +6302,99 @@
       bridge(s) { state = s || ''; if (note) draw(); },
       /** The process has ended: so has its Remote Control session. */
       ended() { note = null; url = ''; state = ''; },
+    };
+  })();
+
+  /**
+   * The account Claude Code works under (server/account.js): an icon after the settings', its e-mail
+   * and plan under the pointer and in its menu. Signing in and out is the extension's (its commands;
+   * here that menu, /login, /logout and a button under an error that asks for it). When the account has changed, a Claude process waiting for the
+   * next message ends, one at work — after its turn: the next message starts under the new one.
+   */
+  const account = (() => {
+    let info = null;
+    let moved = false; // the live process was started under the account before this one
+    const agreed = new Set(); // sessions of another account the user chose to go on with
+    const btn = $('accountBtn'), menu = $('accountMenu');
+    const label = (a) => (!a?.loggedIn ? tl('Not signed in') : [a.email || a.org || a.method, a.plan].filter(Boolean).join(' · '));
+    const ask = (op) => toHost({ type: 'account', op });
+    function button(node, text, title, fn) {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: text, title });
+      b.onclick = fn;
+      node.append(' ', b);
+      return b;
+    }
+    function render() {
+      const org = info?.loggedIn && info.email && info.org && !info.org.includes(info.email) ? info.org : '';
+      btn.title = !info ? tl('Claude account') : [label(info), org].filter(Boolean).join('\n');
+      btn.setAttribute('aria-label', btn.title);
+      btn.classList.toggle('signed-out', !!info && !info.loggedIn);
+      menu.replaceChildren();
+      if (menu.hidden) return;
+      const line = (text, cls) => menu.appendChild(Object.assign(document.createElement('div'), { className: cls, textContent: text }));
+      line(info ? label(info) : '…', 'menu-row strong');
+      if (org) line(org, 'menu-note');
+      if (!HOST_ORIGIN) return;
+      const item = (op, text, title) => {
+        const b = Object.assign(document.createElement('button'), { type: 'button', className: 'menu-row', textContent: text, title });
+        b.onclick = () => { toggle(false); ask(op); };
+        menu.appendChild(b);
+      };
+      // One or the other; to another account at once — /login.
+      if (info?.loggedIn) item('logout', tl('Sign out…'), tl('Sign out on this Mac, like /logout in the terminal'));
+      else item('login', tl('Sign in…'), tl('Sign in to Claude in the browser, like /login in the terminal'));
+    }
+    function toggle(open) {
+      menu.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      render();
+      if (open) load();
+    }
+    /** Looks at the account again: the extension answers with set(); a browser asks the server. */
+    async function load() {
+      if (HOST_ORIGIN) return ask('check');
+      try { info = await getJson('/api/account'); } catch { return; } // keeps what it had
+      render();
+    }
+    // Not stopped: the other menus close themselves by it, this one by the capture listener below.
+    btn.onclick = () => toggle(menu.hidden);
+    document.addEventListener('click', (e) => { if (!menu.hidden && !btn.parentNode.contains(e.target)) toggle(false); }, true);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { e.stopImmediatePropagation(); toggle(false); btn.focus(); } }, true);
+    render();
+    if (!HOST_ORIGIN) setTimeout(load);
+    /** Ends the waiting process of the account before. */
+    function settle() {
+      if (!moved) return;
+      if (!controller) { moved = false; return; }
+      if (runWaiting) { moved = false; releaseRun(); }
+    }
+    return {
+      ask, settle,
+      agreed: (id) => !!id && agreed.has(id),
+      /** From the extension: the account now; `changed` — it is another one than before. */
+      set(next, changed) {
+        info = next;
+        render();
+        if (!changed) return;
+        el('div', 'status', next?.loggedIn ? '👤 ' + tl('The Claude account is now {0}', label(next)) : '👤 ' + tl('Signed out of the Claude account'));
+        usageMeter.refresh(true);
+        moved = !!controller;
+        settle();
+      },
+      /** Under an error: a way out when it is about the account. */
+      offer(node, state) {
+        const text = node.textContent;
+        if (HOST_ORIGIN && /\/login\b|claude auth login/.test(text)) button(node, tl('Sign in'), tl('Sign in to Claude, or change the account'), () => ask('login'));
+        else if (/This session was started with/.test(text) && sessionId) {
+          const id = sessionId;
+          const b = button(node, tl('Continue with the current account'), tl('The history of this session will be sent under the account signed in now'), () => {
+            if (busy() || sessionId !== id) return;
+            b.disabled = true;
+            agreed.add(id);
+            send(state.firstPrompt, state.firstBubble, state.firstImages || []);
+          });
+        }
+      },
     };
   })();
 
@@ -11088,11 +11198,11 @@
 
   // --- Inside the VS Code extension: the chat only, the rest is VS Code's ---
   if (EMBED) {
-    // Voice and microphone right after the permission mode, then the settings — one block that
+    // Voice and microphone right after the permission mode, then the settings and the account — one block that
     // wraps to the next line as a whole.
     const wrap = (id) => $(id).closest('.voice-wrap');
     const tools = Object.assign(document.createElement('span'), { className: 'head-tools' });
-    tools.append(wrap('translateBtn'), wrap('voiceBtn'), wrap('micBtn'), wrap('settingsBtn'));
+    tools.append(wrap('translateBtn'), wrap('voiceBtn'), wrap('micBtn'), wrap('settingsBtn'), wrap('accountBtn'));
     tools.querySelector('#micBtn').closest('.voice-wrap').hidden = true; // until TTS / STT Aloud is known to be there (hearing.setHost)
     $('mode').after(tools);
     // A menu of those buttons opens under its button, right-aligned; in a narrow panel (the block
@@ -11146,12 +11256,11 @@
       else if (m.type === 'windowFocus') hearing.setFocused(!!m.focused);
       else if (m.type === 'translatorInfo') translation.setHost(m.info);
       else if (m.type === 'translate') translation.reply(m);
+      else if (m.type === 'account') account.set(m.info, !!m.changed);
     });
     // The extension asks before switching the folder while Claude works (it follows `busy`) and
     // manages the MCP servers of the chat's live process (`runId`).
-    const hostKey = () => `${busy()}|${liveRun()}`;
-    let was = hostKey();
-    setInterval(() => { if (hostKey() !== was) { was = hostKey(); renderMeta(); } }, 500);
+    setInterval(() => { if (hostKey() !== hostTold) renderMeta(); }, 500);
     // Headphones plugged in or taken off: looked at while something is, or may be, listened for.
     setInterval(() => { if (document.visibilityState === 'visible' && hearing.wantsDevice) audioOut.detect(); }, 5000);
     toHost({ type: 'ready' });
