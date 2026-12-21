@@ -51,6 +51,15 @@
   .btn:disabled { opacity: .45; cursor: default; }
   .btn:hover { border-color: var(--muted); }
   main { flex: 1; overflow-y: auto; }
+  /* The user's message that the answers in view belong to, once it has scrolled away (`pinned`): one
+     line over the log's top — over it, so that its coming and going doesn't move the log. */
+  #pin { position: sticky; top: 0; height: 0; z-index: 4; }
+  #pin[hidden] { display: none; }
+  #pin button { display: block; width: 100%; height: 34px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--border);
+    background: var(--user-bg); font-size: 13px; text-align: left; cursor: pointer; box-shadow: 0 3px 10px rgba(0,0,0,.15); }
+  #pin button:hover { color: var(--accent); }
+  #pin button:disabled { cursor: progress; }
+  #pin span { display: block; max-width: 828px; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #log { max-width: 860px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
   .msg { padding: 10px 14px; border-radius: 12px; overflow-wrap: anywhere; }
   .msg.user { background: var(--user-bg); align-self: flex-end; max-width: 85%; white-space: pre-wrap; }
@@ -109,6 +118,7 @@
   #msgSpeak:hover { background: var(--user-bg); color: var(--accent); }
   /* Stays in sight along a long message; its margins make it take no room from the text. */
   .msg > #msgSpeak { position: sticky; top: 4px; float: right; margin: -12px 8px -12px -36px; }
+  .has-pin .msg > #msgSpeak { top: 38px; }
   .msg.user > #msgSpeak { float: left; margin: -12px -36px -12px 8px; }
   summary > #msgSpeak { position: absolute; top: -3px; right: 0; }
   .hint { max-width: 860px; margin: 6px auto 0; color: var(--muted); font-size: 12px; }
@@ -882,7 +892,7 @@
   <select id="effortSel" title="Effort — thinking depth; ultracode — orchestration through Workflow on top of any level (/effort)"></select>
   <select id="mode" title="Permission mode (Shift+Tab in the input box switches it, like in the console)"></select>
 </div>
-<main id="scroller"><div id="log"></div></main>
+<main id="scroller"><div id="pin" hidden><button type="button"><span></span></button></div><div id="log"></div></main>
 
 
 
@@ -2296,15 +2306,19 @@
     }
   }
 
-  /** The button above a loaded session's history: draws the page before `start` above it. */
-  function earlierButton(id, start) {
+  /**
+   * The button above a loaded session's history: draws the page before `start` above it. `asked`:
+   * the user's message somewhere before it that the first drawn answers belong to (for `pinned`,
+   * whose click draws everything back to it).
+   */
+  function earlierButton(id, start, asked) {
     const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn history-more', textContent: tl('Show earlier ({0} more)', start) });
-    b.onclick = async () => {
+    const load = async (count) => {
       b.disabled = true;
       b.textContent = tl('Loading…');
       let h;
       try {
-        h = await getJson(`/api/history?id=${encodeURIComponent(id)}&before=${start}&limit=${HISTORY_PAGE}`);
+        h = await getJson(`/api/history?id=${encodeURIComponent(id)}&before=${start}&limit=${count}`);
       } catch (e) {
         b.disabled = false;
         b.textContent = tl('Could not load: {0}', e.message);
@@ -2315,12 +2329,17 @@
       const ref = b.nextElementSibling;
       const refTop = ref?.getBoundingClientRect().top;
       const last = log.lastChild;
+      const quiet = jumpBtn.hidden;
       renderHistoryItems(h.items);
+      if (quiet) hideJump(); // these are not new
       const added = [];
       for (let n = last.nextSibling; n; n = n.nextSibling) added.push(n);
-      b.replaceWith(...(h.start > 0 ? [earlierButton(id, h.start)] : []), ...added);
-      if (ref) scroller.scrollTop += ref.getBoundingClientRect().top - refTop;
+      b.replaceWith(...(h.start > 0 ? [earlierButton(id, h.start, h.asked)] : []), ...added);
+      if (ref) scroller.scrollTop += (ref.getBoundingClientRect().top - refTop) / logScale();
+      return added.filter((n) => n.matches?.('.msg.user')).pop();
     };
+    b.onclick = () => load(HISTORY_PAGE);
+    if (asked) b.asked = { text: asked.text, load: () => load(Math.max(HISTORY_PAGE, start - asked.index)) };
     return b;
   }
 
@@ -2343,7 +2362,7 @@
     // project is now, not the path the transcript recorded — stale after the project moved).
     if (h.cwd && h.cwd !== cwd && encodeProjectDir(cwd) !== h.projectDir) { cwd = h.cwd; store.set('claude.cwd', cwd); }
     sessionTitle = title || h.title || '';
-    if (h.start > 0) log.appendChild(earlierButton(id, h.start));
+    if (h.start > 0) log.appendChild(earlierButton(id, h.start, h.asked));
     renderHistoryItems(h.items);
     el('div', 'history-sep', tl('Continuing session {0} — new messages will be added to it', id.slice(0, 8)));
     if (h.cwdExists === false && encodeProjectDir(cwd) === h.projectDir) {
@@ -2375,11 +2394,50 @@
    * Scrolling up releases it; scrolling back down re-attaches.
    */
   let stickToBottom = true;
+  let lastTop = 0; // where the log was at the last scroll
   scroller.addEventListener('scroll', () => {
-    stickToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+    const top = scroller.scrollTop, atEnd = scroller.scrollHeight - top - scroller.clientHeight < 40;
+    // Only a scroll up lets the log go: away from the end without one is content that came in after
+    // the scroll and before this event. On the way to a message (`goToMessage`) it stays let go.
+    if (!travelling && (atEnd || top < lastTop)) stickToBottom = atEnd;
+    lastTop = top;
     if (stickToBottom) hideJump();
+    pinned.look();
   });
-  const keepAtBottom = () => { if (stickToBottom) scroller.scrollTop = scroller.scrollHeight; };
+  /** The page's zoom (smaller in VS Code): rectangles are in screen pixels, scrollTop is not. */
+  const logScale = () => Math.round((scroller.getBoundingClientRect().height / scroller.offsetHeight) * 100) / 100 || 1; // offsetHeight is rounded
+
+  /**
+   * Scrolls to a message, `gap` under the log's top (null: in the middle), and marks it for a
+   * moment. Only the last two screens of a long way are shown. Not scrollIntoView: in VS Code it
+   * shifts the page around the log too.
+   */
+  let travelling = false;
+  async function goToMessage(b, gap = null) {
+    travelling = true;
+    stickToBottom = false;
+    try {
+      const box = b.getBoundingClientRect(), scale = logScale(), screen = scroller.clientHeight;
+      const under = gap ?? Math.max(12, (screen - box.height / scale) / 2);
+      const max = scroller.scrollHeight - screen;
+      const top = Math.max(0, Math.min(max, scroller.scrollTop + (box.top - scroller.getBoundingClientRect().top) / scale - under));
+      if (Math.abs(top - scroller.scrollTop) > 2 * screen) {
+        scroller.scrollTop = top + (top < scroller.scrollTop ? 2 : -2) * screen;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); // its own scrollend passes
+      }
+      if (Math.abs(top - scroller.scrollTop) > 1) {
+        const there = new Promise((resolve) => { scroller.addEventListener('scrollend', resolve, { once: true }); setTimeout(resolve, 2500); });
+        scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        await there;
+      }
+      b.animate([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], { duration: 1500 });
+    } finally {
+      travelling = false;
+      scroller.dispatchEvent(new Event('scroll')); // where it is now: at the bottom, what is pinned
+    }
+  }
+
+  const keepAtBottom = () => { if (stickToBottom) { scroller.scrollTop = scroller.scrollHeight; lastTop = scroller.scrollTop; } };
   new ResizeObserver(keepAtBottom).observe(scroller); // footer grew/shrank
   new ResizeObserver(keepAtBottom).observe(log); // content grew
 
@@ -2392,7 +2450,7 @@
   /** Jumps to the end and re-attaches (the user sent a message or pressed the jump button). */
   function toBottom() {
     stickToBottom = true;
-    scroller.scrollTop = scroller.scrollHeight;
+    keepAtBottom();
     hideJump();
   }
 
@@ -2408,6 +2466,73 @@
     jumpBtn.classList.remove('urgent');
   }
   jumpBtn.onclick = () => { toBottom(); promptEl.focus({ preventScroll: true }); };
+
+  /**
+   * The user's message that the answers in view belong to: once it has scrolled above the log's top
+   * it stays there as one line; a click goes back to it. A message still waiting in the queue
+   * answers nothing yet, and what came before Claude took it belongs to the one before. The message
+   * may also be further up than what is drawn of the history: then the click draws it first.
+   */
+  const pinned = (() => {
+    const HEIGHT = 34; // #pin button's
+    const box = $('pin'), btn = box.firstElementChild;
+    const answered = new WeakMap(); // a message that had waited -> the last thing above its answers
+    let target = null; // the message, or the "Show earlier" button above which it is
+    let frame = 0;
+
+    const textOf = (n) => (n.asked ? n.asked.text : bubbleText(n) || [...n.querySelectorAll('.msg-images img')].map((i) => '🖼 ' + i.alt).join(' ')).trim();
+
+    /** What to pin now, or null: the message is in sight (or there is none). */
+    function find() {
+      const r = scroller.getBoundingClientRect();
+      const edge = r.top + HEIGHT * logScale();
+      const bottom = (n) => n.getBoundingClientRect().bottom;
+      const all = log.querySelectorAll(':scope > .msg.user:not(.queued)');
+      for (let i = all.length - 1; i >= 0; i--) {
+        const from = answered.get(all[i]);
+        if (from?.isConnected ? bottom(from) >= edge : all[i].getBoundingClientRect().top >= edge) continue; // its answers are below
+        return bottom(all[i]) > edge ? null : all[i];
+      }
+      const more = log.querySelector(':scope > .history-more');
+      return more?.asked && bottom(more) <= edge ? more : null;
+    }
+    function draw() {
+      frame = 0;
+      if (travelling) return;
+      const next = find();
+      if (next === target) return;
+      const text = next ? textOf(next) : '';
+      target = text ? next : null;
+      box.hidden = !target;
+      scroller.classList.toggle('has-pin', !!target);
+      if (!target) return;
+      btn.firstElementChild.textContent = text.replace(/\s+/g, ' ').slice(0, 500);
+      btn.title = (text.length > 1000 ? text.slice(0, 1000) + '…' : text) + '\n\n' + tl('Click — go to this message');
+    }
+    const look = () => { frame ||= requestAnimationFrame(draw); };
+    new ResizeObserver(look).observe(log);
+    new ResizeObserver(look).observe(scroller);
+
+    /** To the pinned message; the line stays until it is there. */
+    btn.onclick = async () => {
+      if (!target || travelling || btn.disabled) return;
+      let b = target;
+      if (b.asked) {
+        btn.disabled = true;
+        b = await b.asked.load();
+        btn.disabled = false;
+      }
+      if (!b?.isConnected) return; // could not be loaded, or another session is open by now
+      // Clear of the line when what is right above it answers the message before.
+      goToMessage(b, answered.has(b) ? HEIGHT + 8 : 12);
+    };
+    btn.onmousedown = (e) => e.preventDefault(); // the input keeps the focus
+    return {
+      look,
+      /** Claude took a message that had waited: its answers start after what is in the log now. */
+      taken(b) { if (log.lastElementChild !== b) answered.set(b, log.lastElementChild); look(); },
+    };
+  })();
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -4929,8 +5054,7 @@
     queuedEl.onclick = () => {
       const b = (inFlight[0] || laterQueue[0])?.bubble;
       if (!b) return;
-      b.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      b.animate([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], { duration: 1500 });
+      goToMessage(b);
     };
 
     return {
@@ -5177,6 +5301,7 @@
   }
 
   function setBubbleNote(b, note, queued = false) {
+    if (!queued && b.classList.contains('queued')) pinned.taken(b);
     b.classList.toggle('queued', queued);
     const n = b.querySelector('.queue-note');
     if (note && n) n.textContent = note;

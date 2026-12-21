@@ -451,8 +451,9 @@ const historyCache = new Map();     // transcript -> { size, mtimeMs, offset, hi
 
 /**
  * A page of a session's history: the `limit` items before item `before` (default: its end), with
- * `total` and `start` (index of the first returned item) so the page can load earlier ones. A
- * transcript is parsed once per version (size + mtime); the last two parsed are kept.
+ * `total` and `start` (index of the first returned item) so the page can load earlier ones, and
+ * `asked`: the user's message before `start` that the first returned items answer ({ index, text }).
+ * A transcript is parsed once per version (size + mtime); the last two parsed are kept.
  */
 async function loadHistory(sessionId, { before, limit } = {}) {
   const file = await findSessionFile(sessionId);
@@ -478,12 +479,15 @@ async function loadHistory(sessionId, { before, limit } = {}) {
   const total = h.items.length;
   const end = Math.max(0, Math.min(Number.isInteger(before) ? before : total, total));
   const start = Number.isInteger(limit) && limit > 0 ? Math.max(0, end - limit) : 0;
+  let asked = start - 1;
+  while (asked >= 0 && h.items[asked].role !== 'user' && h.items[asked].role !== 'command') asked--;
   // `cwd`: where the session can be resumed now — its project's folder, not the path recorded in
   // the transcript (stale once the project moved). `projectDir` lets the page keep its own folder
   // when that one encodes to the same dir.
   const projectDir = path.basename(path.dirname(file));
   const cwd = (await folderOfProject(projectDir)) || h.cwd;
-  return { ...h, cwd, cwdExists: cwd ? await isDir(cwd) : false, projectDir, items: h.items.slice(start, end), total, start };
+  return { ...h, cwd, cwdExists: cwd ? await isDir(cwd) : false, projectDir, items: h.items.slice(start, end), total, start,
+    asked: asked >= 0 ? { index: asked, text: String(h.items[asked].text || '').slice(0, 2000) } : null };
 }
 
 const HISTORY_DIR = path.join(RUN_DIR, 'histories');

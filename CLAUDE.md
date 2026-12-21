@@ -54,7 +54,10 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   its microphone go through the extension to TTS / STT Aloud (extension.js `aloud`). While it
   speaks, a player over the message box goes by phrases, pauses and stops; thinking is read as it
   comes in, sentence by sentence; a speaker on the message or thinking block under the pointer reads
-  that one aloud. Its settings (speech, microphone, translation, the gear menu) are each window's
+  that one aloud. The user's message that the answers in view belong to, once scrolled out of sight,
+  stays over the log's top as one line (`pinned`); a click scrolls back to it, drawing the earlier
+  history first when it is further up than the loaded page (`asked` of `/api/history`).
+  The page's settings (speech, microphone, translation, the gear menu) are each window's
   own (sessionStorage); a new window starts with the last ones set anywhere. The history of sent
   messages (⌘↑/⌘↓) is each project's own (localStorage by folder), so each window has its own. Whether spoken phrases
   name the project is one setting for all the windows (localStorage, read at each phrase). Remote Control,
