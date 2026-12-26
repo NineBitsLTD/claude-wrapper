@@ -2044,8 +2044,8 @@ class ChatView {
 
 /**
  * The chat page for the webview: index.html as it is on disk, with a CSP (its inline scripts get a
- * nonce), window.CW (what a browser reads from the URL), the fetch shim first and i18n.js from the
- * extension's files.
+ * nonce), window.CW (what a browser reads from the URL), the fetch shim first and i18n.js and lang.js
+ * from the extension's files.
  */
 function chatHtml(webview) {
   const nonce = crypto.randomBytes(16).toString('base64');
@@ -2058,7 +2058,7 @@ function chatHtml(webview) {
     `<script nonce="${nonce}">window.CW = ${JSON.stringify(params).replace(/</g, '\\u003c')};</script>\n` +
     `<script nonce="${nonce}" src="${uri('vscode-shim.js')}"></script>\n`;
   return fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
-    .replace('<script src="i18n.js"></script>', `<script src="${uri('i18n.js')}"></script>`)
+    .replace(/<script src="(i18n|lang)\.js"><\/script>/g, (_, name) => `<script src="${uri(name + '.js')}"></script>`)
     .replace(/<script(?=[\s>])/g, `<script nonce="${nonce}"`)
     .replace(/<head>/, `<head>\n${head}`);
 }

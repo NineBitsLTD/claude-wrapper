@@ -76,14 +76,20 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   A click on an image of the chat or of
   the message being written opens it in VS Code's image viewer (a temporary file, extension.js `openImage`).
   With the Translator extension (`ninebits.translator`, its API; extension.js `translator`) a button
-  before the speaker's turns translation on and chooses the language (VS Code's or one of the list):
+  before the speaker's turns translation on:
   Claude's messages and thinking are shown and spoken translated, the original a click away (the
   thinking as it comes in, sentence by sentence; a block from history when it is opened); the
-  user's messages can go to Claude in English.
+  user's messages can go to Claude in English. The preferred language (VS Code's or one of the list) is
+  chosen in the gear menu (the page's `language`), for the translation and the voice both: a text with
+  words of several languages is read in it, by one voice from start to end; a message that has words of
+  it isn't translated (words in quotes and code don't count there: Claude's English thinking quotes the
+  user).
 - `server/public/vscode-shim.js` — loaded first in the webview: the page's channel to the extension
   (`window.cwHost`) and its `fetch('/api/...')` bridge (messages to the extension, the answer streamed
   back), so the page's code works as it does over HTTP.
 - `server/public/i18n.js` — the page's UI language: helpers and the Russian and Ukrainian dictionaries.
+- `server/public/lang.js` — `textLang`: whether a text has words of a language, by its letters and
+  commonest words (no DOM: easy to check with node's `vm`).
 - `config/env.example` — settings for the standalone server only.
 - `resources/icon.png` — the extension icon, built by `swift scripts/make-icon.swift` from
   `resources/icon-space.svg` (the picture of babylon-editor's and tts-stt-aloud's icons, label CLAUDE).
@@ -124,9 +130,10 @@ can be stopped.
   `vscode.l10n.t` with `l10n/bundle.l10n.ru.json` / `.uk.json`, the page through `tl()` / `tn()` with the dictionaries in
   `server/public/i18n.js` (the language comes in `window.CW.lang`; static markup is translated by
   `i18nDom`). Spoken phrases and their project prefixes follow the language of the message, not the
-  UI's (`tlIn(lang, …)`, Russian and Ukrainian in the same file; a language without an entry falls
-  back to the UI's, then English); a phrase with no words of its own (a command, a permission
-  request) follows the language of the user's messages. The server's own messages are English; the page translates them with `tlMsg()`.
+  UI's (`tlIn(lang, …)`, Russian and Ukrainian in the same file; a missing entry falls back to the
+  UI's, then English; a language without a dictionary gets English); a phrase with no words of its own
+  (a command, a permission request) is in the language chosen in the gear menu, else in that of the
+  user's messages. The server's own messages are English; the page translates them with `tlMsg()`.
   A new string needs its Russian and Ukrainian entries in the matching files.
 - Code comments and docs in English.
 - Files start with a header comment describing their role — keep them current.

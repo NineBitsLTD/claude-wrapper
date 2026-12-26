@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="i18n.js"></script>
+<script src="lang.js"></script>
 <script>
   // Without i18n.js (e.g. an older server that doesn't serve it) the page still works, in English.
   if (typeof tl !== 'function') {
@@ -3399,6 +3400,45 @@
   document.addEventListener('visibilitychange', () => hearing.update());
 
   /**
+   * The preferred language, chosen in the gear menu (VS Code's by default), for the voice and the
+   * translation: Claude's messages are translated into it, one that already has words of it is not
+   * (what it only quotes doesn't count), and a text with words of several languages is read in it.
+   */
+  const language = (() => {
+    const KEY = 'claude.translate.lang'; // the translation's alone at first
+    let chosen = store.get(KEY) || ''; // '' = VS Code's language
+    let ui = LANG; // VS Code's, whichever it is, comes from the extension
+    const names = (() => { try { return new Intl.DisplayNames([LOCALE], { type: 'language' }); } catch { return null; } })();
+    const name = (code) => { const n = names?.of(code) || code; return n.charAt(0).toUpperCase() + n.slice(1); };
+    const current = () => chosen || ui;
+    return {
+      get current() { return current(); },
+      /** The one chosen, '' when it is VS Code's. */
+      get chosen() { return chosen; },
+      name,
+      setUi(code) { ui = code || LANG; },
+      /** Whether a text of Claude's needs no translation: it says something in this language itself. */
+      spokenIn: (text) => textLang.has(current(), textLang.own(text)),
+      /** Its row of the gear menu; the languages of the translation models are added as they are known. */
+      row() {
+        const row = Object.assign(document.createElement('label'), { className: 'menu-row menu-select', title: tl('Claude’s messages are translated into it, and a text with words of several languages is read in it. A text that has words of it already isn’t translated.') });
+        const sel = document.createElement('select');
+        const fill = (more) => {
+          const codes = [...new Set(['en', 'ru', 'uk', ...more, ...voice.langs(), ...(chosen ? [chosen] : [])])].sort((a, b) => name(a).localeCompare(name(b), LOCALE));
+          sel.replaceChildren(new Option(tl('As in VS Code ({0})', name(ui)), ''), ...codes.map((c) => new Option(name(c), c)));
+          sel.value = chosen;
+        };
+        fill([]);
+        translation.languages().then((more) => { if (more.length) fill(more); });
+        sel.onclick = (e) => e.stopPropagation();
+        sel.onchange = () => { chosen = sel.value; store.set(KEY, chosen); translation.refresh(); };
+        row.append(tl('Preferred language'), sel);
+        return row;
+      },
+    };
+  })();
+
+  /**
    * Speech output (Web Speech API, system voices — no network; in VS Code the TTS / STT Aloud
    * extension speaks when it is installed — its voice, speed and volume). Categories can be switched
    * separately in the 🔊 menu: permission prompts, Claude's answers, tool calls, end of work.
@@ -3410,6 +3450,8 @@
    * while anything is spoken (the page's phrases contain "разреш…" / "allow"); in headphones it goes on.
    * While anything is spoken the player over the message box goes back and forth by phrases, pauses
    * and stops; a speaker on the message or thinking block under the pointer reads that one aloud.
+   * A text is read by one voice from its start to its end: the preferred language's (`language`)
+   * when it has words of it, else that of its letters.
    */
   const voice = (() => {
     const supported = 'speechSynthesis' in window;
@@ -3436,10 +3478,7 @@
     let enabled = store.get('claude.voice') !== 'off';
     const cats = { ...DEFAULTS };
     try { Object.assign(cats, JSON.parse(store.get('claude.voiceCats') || '{}')); } catch {}
-    let ruVoice = null;
-    let enVoice = null;
-    let ukVoice = null;
-    const queue = []; // { cat, text } | { cat, chime: failed } ; permission items carry permId
+    const queue = []; // { cat, text, lang } | { cat, chime: failed } ; permission items carry permId
     let current = null;
     let blockedNote = '';
 
@@ -3481,49 +3520,38 @@
 
     const on = (cat) => supported && enabled && cats[cat] && !(useHost() && !host.enabled);
 
-    function pickVoices() {
-      // Prefer the higher-quality "Enhanced"/"Premium" system voices, then local ones.
+    /** The system voice of a language: a higher-quality "Enhanced" / "Premium" one first, then a local one. */
+    function systemVoice(lang) {
       const score = (v) => (/enhanced|premium/i.test(v.name) ? 2 : 0) + (v.localService ? 1 : 0);
-      const best = (re) => speechSynthesis.getVoices().filter((v) => re.test(v.lang)).sort((a, b) => score(b) - score(a))[0] || null;
-      ruVoice = best(/^ru/i);
-      enVoice = best(/^en/i);
-      ukVoice = best(/^uk/i);
+      const all = speechSynthesis.getVoices();
+      const best = (code) => all.filter((v) => v.lang.toLowerCase().startsWith(code)).sort((a, b) => score(b) - score(a))[0];
+      return best(lang) || (lang === 'uk' && best('ru')) || best(LANG) || null;
     }
 
-    /** The language of a text by its letters, told as TTS / STT Aloud tells it; null without letters. */
-    function detectLang(text) {
-      const sample = String(text || '').slice(0, 4000);
-      const cyr = (sample.match(/[а-яёіїєґ]/gi) || []).length;
-      const lat = (sample.match(/[a-z]/gi) || []).length;
-      if (!cyr && !lat) return null;
-      if (lat > cyr * 2) return 'en';
-      return /[іїєґ]/i.test(sample) ? 'uk' : 'ru';
-    }
-    // The language of the chat: a phrase with no words of its own follows it. The user's messages
-    // set it; Claude's answers only until there is one (its thinking and the descriptions of its
-    // commands are in English whatever the conversation's language).
+    /** The language of a text's own words, the preferred one when it has words of it; null without letters. */
+    const ownLang = (text) => textLang.of(text, language.current);
+    // The language of the chat: a phrase with no words of its own follows it, unless a language is
+    // chosen in the gear menu. The user's messages set it; Claude's answers only until there is one
+    // (its thinking and the descriptions of its commands are in English whatever the conversation's
+    // language).
     let chatLang = null;
     /** Latin letters need a phrase to tell the language ("OK" or a file name don't); others a word. */
     function noteLang(text) {
-      const lang = detectLang(text);
+      const lang = ownLang(text);
       const letters = (String(text || '').match(/\p{L}/gu) || []).length;
       if (lang && letters >= (lang === 'en' ? 12 : 3)) chatLang = lang;
     }
+    const PHRASES = ['en', 'ru', 'uk']; // the languages the page's own phrases are in (i18n.js)
     /**
-     * The language to speak a phrase in (its voice and the words added around it): of its own words,
-     * else of the chat so far, else VS Code's. When no voice of TTS / STT Aloud speaks it: VS
-     * Code's language or English.
+     * The language to speak a phrase in (its voice and the words added around it): `known` (what it
+     * was translated into), else of its own words, else, without any, the one chosen, the chat's so
+     * far or VS Code's. When no voice of TTS / STT Aloud speaks it: the nearest by its letters, the
+     * preferred one, VS Code's or English.
      */
-    function speechLang(own) {
-      const want = detectLang(own) || chatLang || LANG;
+    function speechLang(own, known) {
+      const want = known || ownLang(own) || [language.chosen, chatLang, LANG].find((l) => PHRASES.includes(l));
       const langs = useHost() && host.langs?.length ? host.langs : null;
-      return !langs ? want : [want, LANG, 'en'].find((l) => langs.includes(l)) || want;
-    }
-
-    /** Mostly Latin text is read by an English voice, Ukrainian by a Ukrainian one if there is one, the rest by the Russian one. */
-    function voiceFor(text) {
-      const lang = detectLang(text);
-      return lang === 'en' && enVoice ? enVoice : lang === 'uk' && ukVoice ? ukVoice : ruVoice;
+      return !langs ? want : [want, textLang.of(own, ''), language.current, LANG, 'en'].find((l) => langs.includes(l)) || want;
     }
 
     // --- queue ---
@@ -3718,8 +3746,9 @@
     function speakSystem(item, finish) {
       if (!supported) return finish();
       const u = new SpeechSynthesisUtterance(item.text);
-      const v = { en: enVoice, uk: ukVoice, ru: ruVoice }[item.lang] || voiceFor(item.text);
-      u.lang = v?.lang || LOCALE;
+      const lang = item.lang || speechLang(item.text);
+      const v = systemVoice(lang);
+      u.lang = v?.lang || lang;
       if (v) u.voice = v;
       u.rate = rate;
       u.onend = finish;
@@ -3818,9 +3847,8 @@
     }
 
     // --- texts ---
-    /** Markdown answer -> plain speech: code blocks are named, not read; markup is dropped. */
-    function speakable(md, restKey = 'The rest is in the answer text.', limit = answerMaxChars) {
-      const lang = speechLang(md.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`]+`/g, ' '));
+    /** Markdown answer -> plain speech in `lang`: code blocks are named, not read; markup is dropped. */
+    function speakable(md, lang, restKey = 'The rest is in the answer text.', limit = answerMaxChars) {
       const rest = ' ' + tlIn(lang, restKey);
       let t = md
         .replace(/```[\s\S]*?(```|$)/g, ` (${tlIn(lang, 'code fragment')}) `)
@@ -3871,12 +3899,10 @@
       const name = sayProject() ? projectName() : '';
       return name ? tlIn(lang, withProject, name, ...args) : tlIn(lang, without, ...args);
     };
-    /** A block of text as queue items: its first phrase with the prefix, in that phrase's language. */
-    function prefixed(cat, text, withProject, without) {
+    /** A block of text as queue items, all in its language: the first phrase with the prefix. */
+    function prefixed(cat, text, lang, withProject, without) {
       if (cat === 'answers' && !chatLang) noteLang(text);
-      const parts = chunks(text);
-      const lang = speechLang(parts[0]);
-      return parts.map((t, i) => (i ? { cat, text: t } : { cat, lang, text: inProject(lang, withProject, without, t) }));
+      return chunks(text).map((t, i) => ({ cat, lang, text: i ? t : inProject(lang, withProject, without, t) }));
     }
     const testPhrase = () => inProject(LANG, 'Allow in the project {0}: {1}', 'Your confirmation is needed: {0}', tlIn(LANG, 'run the command {0}', 'npm install')) + '. ' + tl('Version 2.1, port 3443.') + ' The build finished successfully.';
 
@@ -3900,7 +3926,7 @@
       let what;
       if (ev.tool_name === 'Bash') {
         const cmd = String(input.command || '').trim().split(/\s+/)[0] || '';
-        what = tlIn(lang, 'run the command {0}', cmd) + (detectLang(input.description) === lang ? `. ${input.description}` : '');
+        what = tlIn(lang, 'run the command {0}', cmd) + (ownLang(input.description) === lang ? `. ${input.description}` : '');
       } else if (/^(Edit|Write|NotebookEdit)$/.test(ev.tool_name)) {
         what = tlIn(lang, 'change the file {0}', baseName(input.file_path || input.notebook_path));
       } else if (ev.tool_name === 'WebFetch') {
@@ -3929,7 +3955,7 @@
           try { host = new URL(input.url).hostname; } catch {}
           return tlIn(lang, 'Opening the site {0}', host);
         }
-        case 'Agent': case 'Task': return tlIn(lang, 'Starting a subagent') + (detectLang(input.description) === lang ? `: ${input.description}` : '');
+        case 'Agent': case 'Task': return tlIn(lang, 'Starting a subagent') + (ownLang(input.description) === lang ? `: ${input.description}` : '');
         default: return tlIn(lang, 'Using the tool {0}', b.name.replace(/^mcp__/, '').replace(/__/g, ' '));
       }
     }
@@ -4011,7 +4037,7 @@
         menu.appendChild(Object.assign(document.createElement('div'), { className: 'menu-note', textContent: tl('TTS / STT Aloud speaks: {0}', DRIVERS[driver] || driver.replace(/^external:/, '')) }));
         if (host.enabled) hostSettings();
         const test = Object.assign(document.createElement('button'), { type: 'button', className: 'menu-row', textContent: tl('▶ Test the voice'), disabled: !enabled || !host.enabled });
-        test.onclick = (e) => { e.stopPropagation(); enqueue([{ cat: 'test', text: testPhrase() }]); };
+        test.onclick = (e) => { e.stopPropagation(); enqueue([{ cat: 'test', lang: LANG, text: testPhrase() }]); };
         menu.appendChild(test);
         if (hostError) menu.appendChild(Object.assign(document.createElement('div'), { className: 'menu-note', textContent: '⚠️ ' + tl('TTS / STT Aloud: {0} — the system voice speaks for now', hostError) }));
         return;
@@ -4068,7 +4094,7 @@
       test.textContent = tl('▶ Test the voice');
       // stopPropagation: re-rendering detaches the button, and the outside-click handler would close the menu.
       test.onclick = (e) => { e.stopPropagation(); playTest(); };
-      const playTest = () => enqueue([{ cat: 'test', text: testPhrase() }]);
+      const playTest = () => enqueue([{ cat: 'test', lang: LANG, text: testPhrase() }]);
       menu.appendChild(test);
       if (engine === 'silero' && Date.now() < sileroDownUntil) {
         menu.appendChild(Object.assign(document.createElement('div'), {
@@ -4093,10 +4119,7 @@
       if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) toggleMenu(false);
     });
 
-    if (supported) {
-      pickVoices();
-      speechSynthesis.addEventListener?.('voiceschanged', pickVoices);
-    }
+    if (supported) speechSynthesis.getVoices(); // they begin to load
     render();
 
     /**
@@ -4180,12 +4203,13 @@
       get canRead() { return supported && !(useHost() && !host.enabled); },
       /** Reads a text from its start, whole, whatever the voice switches say: it was asked for. */
       readNow(text) {
-        const spoken = speakable(text, undefined, 0);
+        const lang = speechLang(text);
+        const spoken = speakable(text, lang, undefined, 0);
         if (!spoken) return;
         held = false;
         drop(() => true);
         cancelCurrent();
-        enqueue(chunks(spoken).map((t) => ({ cat: 'read', text: t })));
+        enqueue(chunks(spoken).map((t) => ({ cat: 'read', lang, text: t })));
       },
       /** A new chat: the phrases of the old one are no longer "previous". */
       forget() { said.length = 0; syncPlayer(); },
@@ -4196,7 +4220,7 @@
       /** Speaks a phrase of category `cat`; `onDone('spoken' | 'skipped' | 'interrupted')`. */
       speak(cat, text, onDone) {
         if (!on(cat)) return setTimeout(() => onDone?.('skipped'), 0);
-        enqueue([{ cat, text, onDone }]);
+        enqueue([{ cat, lang: speechLang(text), text, onDone }]);
       },
       closeMenu() { toggleMenu(false); },
       /**
@@ -4216,31 +4240,36 @@
           }
         }, ms)));
       },
-      /** A finished text block of Claude's answer. */
-      answer(md) {
+      /** A finished text block of Claude's answer; `known`: the language it was translated into. */
+      answer(md, known) {
         if (!on('answers')) return;
-        const text = speakable(md);
-        if (text) enqueue(prefixed('answers', text, 'Regarding the project {0}: {1}', '{0}'));
+        const lang = speechLang(md, known);
+        const text = speakable(md, lang);
+        if (text) enqueue(prefixed('answers', text, lang, 'Regarding the project {0}: {1}', '{0}'));
       },
       /** Whether a category is read aloud now (voice on, its switch on). */
       speaks: on,
+      /** The languages TTS / STT Aloud has voices for (none known without it). */
+      langs: () => (useHost() && host.langs) || [],
       /**
        * Reads one thinking block (its summary), given as one text or part by part, each part queued
        * as soon as it is ready: the words about the project go with the first part, and the limit
-       * of a reading holds for the whole block.
+       * of a reading holds for the whole block. Once the preferred language was in it, the rest is
+       * read in it too. `known`: the language a part was translated into.
        */
       thinkingReader() {
         const REST = 'The rest is in the thinking block.';
-        let used = 0, over = false;
-        return (md) => {
+        let used = 0, over = false, lang = null;
+        return (md, known) => {
           if (over || !md?.trim() || !on('thinking')) return;
           const first = !used;
-          const whole = speakable(md, REST, 0);
+          if (lang !== language.current || known) lang = speechLang(md, known);
+          const whole = speakable(md, lang, REST, 0);
           over = !!answerMaxChars && used + whole.length > answerMaxChars;
           used += whole.length;
-          if (!first && over) return enqueue([{ cat: 'thinking', text: tlIn(speechLang(whole), REST) }]);
-          const text = first ? speakable(md, REST) : whole;
-          if (text) enqueue(first ? prefixed('thinking', text, 'Regarding the project {0}, I think: {1}', 'Thinking — {0}') : chunks(text).map((t) => ({ cat: 'thinking', text: t })));
+          if (!first && over) return enqueue([{ cat: 'thinking', lang, text: tlIn(lang, REST) }]);
+          const text = first ? speakable(md, lang, REST) : whole;
+          if (text) enqueue(first ? prefixed('thinking', text, lang, 'Regarding the project {0}, I think: {1}', 'Thinking — {0}') : chunks(text).map((t) => ({ cat: 'thinking', lang, text: t })));
         };
       },
       /** A tool call of the main agent is starting; only the latest pending one is kept. */
@@ -4272,21 +4301,21 @@
 
   /**
    * In VS Code, with the Translator extension (ninebits.translator; its button sits before the
-   * speaker's): Claude's messages and thinking are shown and spoken in the chosen language, the
-   * original a click away, and the user's messages go to Claude in English (the original stays in
+   * speaker's): Claude's messages and thinking are shown and spoken in the preferred language
+   * (`language`, the gear menu's), the original a click away, and the user's messages go to Claude in English (the original stays in
    * the bubble). The texts go to the extension (messages 'translate', extension.js `translator`).
    * Blocks are translated one after another, so that they are spoken in their order; a thinking
    * block already as it comes in; one from history when it is opened (translations aren't stored).
    * A thinking block is read as it comes in too, with or without translation, each finished part
    * queued for speech at once.
-   * What can't be translated stays as it is, with the reason under it.
+   * What has words of that language already stays as it is, and so does what can't be translated,
+   * with the reason under it.
    */
   const translation = (() => {
     const btn = $('translateBtn'), menu = $('translateMenu');
     btn.innerHTML = ICONS.translate;
     const opts = {};
     for (const [k, d] of Object.entries({ on: false, incoming: true, thinking: true, outgoing: false })) opts[k] = (store.get('claude.translate.' + k) ?? (d ? '1' : '0')) === '1';
-    let lang = store.get('claude.translate.lang') || ''; // '' = VS Code's language
     let host = null; // { available, uiLang } from the extension
     let languages = null; // what the installed models translate into; null: not asked yet
     let seq = 0;
@@ -4294,12 +4323,9 @@
     let chain = Promise.resolve();
     const TIMEOUT_MS = 120000;
 
-    const names = (() => { try { return new Intl.DisplayNames([LOCALE], { type: 'language' }); } catch { return null; } })();
-    const langName = (code) => { const n = names?.of(code) || code; return n.charAt(0).toUpperCase() + n.slice(1); };
-    const target = () => lang || host?.uiLang || 'en';
     const on = () => opts.on && !!host?.available;
     const active = (kind) => on() && opts[kind];
-    const reason =(r) => (r.code === 'NO_MODEL' && r.from && r.to ? tl('no model translates from {0} to {1}', langName(r.from), langName(r.to)) : r.error);
+    const reason = (r) => (r.code === 'NO_MODEL' && r.from && r.to ? tl('no model translates from {0} to {1}', language.name(r.from), language.name(r.to)) : r.error);
 
     function ask(fields) {
       return new Promise((resolve) => {
@@ -4308,6 +4334,11 @@
         waits.set(id, (r) => { clearTimeout(timer); resolve(r); });
         toHost({ type: 'translate', id, ...fields });
       });
+    }
+    /** What the installed models translate into (asked once, until they change). */
+    async function targets() {
+      if (!host?.available) return [];
+      return (languages ??= (await ask({ op: 'languages' })).languages || []);
     }
     const after = (fn) => (chain = chain.then(fn, fn));
     function addNote(body, text) {
@@ -4332,18 +4363,21 @@
     }
 
     /**
-     * Translates a block shown in `body`; resolves to the text to speak. `restore` brings the
-     * original back when the block shows a partial translation and the whole one doesn't come.
+     * Translates a block shown in `body`; resolves to the text to speak and, when it is a
+     * translation, its language: { text, lang }. `restore` brings the original back when the block
+     * shows a partial translation (`begun`) and the whole one doesn't come.
      */
-    async function translateBlock(body, text, kind, restore = () => {}) {
-      if (!active(kind) || !body?.isConnected || !text.trim()) { restore(); return text; }
+    async function translateBlock(body, text, kind, { restore = () => {}, begun = false } = {}) {
+      const asIs = () => { restore(); return { text }; };
+      if (!active(kind) || !body?.isConnected || !text.trim() || (!begun && language.spokenIn(text))) return asIs();
       const note = addNote(body, tl('Translating…'));
-      const r = await ask({ op: 'text', text, to: target() });
+      const lang = language.current;
+      const r = await ask({ op: 'text', text, to: lang });
       note.remove();
-      if (r.error) { restore(); addNote(body, '⚠️ ' + tl('Not translated: {0}', reason(r))); return text; }
-      if (r.skipped || !r.text) { restore(); return text; }
+      if (r.error) { asIs(); addNote(body, '⚠️ ' + tl('Not translated: {0}', reason(r))); return { text }; }
+      if (r.skipped || !r.text) return asIs();
       showTranslated(body, text, r.text);
-      return r.text;
+      return { text: r.text, lang };
     }
 
     const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
@@ -4359,17 +4393,19 @@
      * sentences are translated meanwhile and the rest is shown as it came. The whole finished part
      * goes each time: the Translator remembers the sentences it has translated, and tells the
      * language by more text, so what it translated before stays the beginning of its answer. Each
-     * new finished part goes to `read` at once, translated or, without a translation, as it is, in
-     * the order of the blocks. finish() resolves, in the block's turn, to what is left to read.
+     * new finished part goes to `read` (its text and, translated, its language) at once, translated
+     * or, without a translation, as it is, in the order of the blocks. finish() resolves, in the
+     * block's turn, to what is left to read ([text, language]). A block isn't translated once it has words of the preferred language,
+     * unless its translation has begun by then.
      */
     function stream(body, kind, read) {
       let text = '', source = '', translated = '', closed = false, pumping = null;
       let readOf = 0, readOfOriginal = 0; // how much of the translation, and of the text it is of, went to `read`
       const draw = () => { body.innerHTML = renderMarkdown(translated + text.slice(source.length)); };
-      /** What is new to read: of the translation, or of the text when there is none or the block began without one. */
-      function fresh(whole, translation) {
+      /** What is new to read, [text, language]: of the translation, or of the text when there is none or the block began without one. */
+      function fresh(whole, translation, lang) {
         const asIs = !translation || (readOfOriginal && !readOf);
-        const out = asIs ? whole.slice(readOfOriginal) : translation.slice(readOf);
+        const out = asIs ? [whole.slice(readOfOriginal)] : [translation.slice(readOf), lang];
         if (!asIs) readOf = translation.length;
         readOfOriginal = whole.length;
         return out;
@@ -4377,9 +4413,10 @@
       async function pump() {
         while (!closed && body.isConnected) {
           const part = finishedPart(text);
-          const translating = active(kind);
+          const translating = active(kind) && (!!source || !language.spokenIn(part));
           if (part.length <= (translating ? source.length : readOfOriginal)) return;
-          const r = translating ? await ask({ op: 'text', text: part, to: target() }) : {};
+          const lang = language.current;
+          const r = translating ? await ask({ op: 'text', text: part, to: lang }) : {};
           if (r.error) { closed = true; return; } // finish() shows the reason
           if (translating) {
             source = part;
@@ -4387,8 +4424,8 @@
             draw();
           }
           if (closed) return; // after finish() it goes with the rest, in its turn
-          const next = fresh(part, r.text);
-          after(() => read(next));
+          const next = fresh(part, r.text, lang);
+          after(() => read(...next));
         }
       }
       return {
@@ -4401,8 +4438,8 @@
           closed = true;
           return after(async () => {
             await pumping;
-            const whole = await translateBlock(body, text, kind, () => { body.innerHTML = renderMarkdown(text); });
-            return fresh(text, whole === text ? '' : whole);
+            const whole = await translateBlock(body, text, kind, { restore: () => { body.innerHTML = renderMarkdown(text); }, begun: !!source });
+            return fresh(text, whole.lang ? whole.text : '', whole.lang);
           });
         },
       };
@@ -4410,7 +4447,7 @@
 
     function render() {
       btn.classList.toggle('off', !opts.on);
-      btn.title = opts.on ? tl('Translation: {0}', langName(target())) : tl('Translation is off');
+      btn.title = opts.on ? tl('Translation: {0}', language.name(language.current)) : tl('Translation is off');
       if (menu.hidden) return;
       menu.innerHTML = '';
       const row = (label, key, { strong = false, disabled = false } = {}) => {
@@ -4422,16 +4459,6 @@
       };
       row(tl('Translation'), 'on', { strong: true });
       const off = !opts.on;
-      const pick = Object.assign(document.createElement('label'), { className: 'menu-row menu-select' + (off ? ' disabled' : '') });
-      const sel = Object.assign(document.createElement('select'), { disabled: off });
-      sel.add(new Option(tl('As in VS Code ({0})', langName(host?.uiLang || 'en')), ''));
-      const codes = [...new Set([...(languages || []), ...(lang ? [lang] : [])])].sort((a, b) => langName(a).localeCompare(langName(b), LOCALE));
-      for (const c of codes) sel.add(new Option(langName(c), c));
-      sel.value = lang;
-      sel.onclick = (e) => e.stopPropagation();
-      sel.onchange = () => { lang = sel.value; store.set('claude.translate.lang', lang); render(); };
-      pick.append(tl('Language'), sel);
-      menu.appendChild(pick);
       row(tl('Incoming messages'), 'incoming', { disabled: off });
       row(tl('Thinking'), 'thinking', { disabled: off });
       row(tl('My messages into English'), 'outgoing', { disabled: off });
@@ -4445,7 +4472,7 @@
       menu.hidden = !open;
       btn.setAttribute('aria-expanded', String(open));
       render();
-      if (open && !languages) ask({ op: 'languages' }).then((r) => { languages = r.languages || []; render(); });
+      if (open && !languages) targets().then(render);
     }
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -4461,7 +4488,7 @@
     render();
 
     return {
-      /** A finished block of Claude's (`kind`: incoming | thinking), in `body`. Resolves to the text to speak. */
+      /** A finished block of Claude's (`kind`: incoming | thinking), in `body`. Resolves to { text, lang } to speak. */
       block(body, text, kind) {
         return after(() => translateBlock(body, text, kind));
       },
@@ -4470,6 +4497,10 @@
       now: translateBlock,
       /** Whether blocks of this `kind` get translated now. */
       active,
+      /** The languages the installed models translate into. */
+      languages: targets,
+      /** The preferred language has changed. */
+      refresh: render,
       /** The user's message as Claude gets it: in English, what was sent shown under the bubble. */
       async outgoing(prompt, bubble) {
         if (!on() || !opts.outgoing || !prompt.trim() || prompt.startsWith('/')) return prompt;
@@ -4487,6 +4518,7 @@
       /** From the extension: whether it is installed, and VS Code's language; the models changed. */
       setHost(info) {
         host = info || null;
+        language.setUi(host?.uiLang);
         languages = null;
         btn.closest('.voice-wrap').hidden = !host?.available;
         if (!menu.hidden && host?.available) toggleMenu(true); else render();
@@ -5729,7 +5761,7 @@
           clearInterval(state.thinkTimer);
           // Without summaries a thinking block carries no text: nothing to show.
           if (!state.think.trim()) state.thinkEl.remove();
-          else { thinkingLabel(state, true); state.thinkStream.finish().then(state.thinkRead); }
+          else { const read = state.thinkRead; thinkingLabel(state, true); state.thinkStream.finish().then((rest) => read(...rest)); }
           state.thinkEl = null;
           break;
         }
@@ -5747,7 +5779,7 @@
           const box = state.textEl;
           if (box) addTime(box);
           state.textEl = null;
-          if (state.textOpen) { state.textOpen = false; translation.block(box, state.text, 'incoming').then((t) => voice.answer(t)); }
+          if (state.textOpen) { state.textOpen = false; translation.block(box, state.text, 'incoming').then((r) => voice.answer(r.text, r.lang)); }
         }
         break;
       }
@@ -6555,6 +6587,7 @@
     function render() {
       if (menu.hidden) return;
       menu.innerHTML = '';
+      menu.appendChild(language.row());
       for (const [k, d] of Object.entries(DEFS)) {
         const l = document.createElement('label');
         l.className = 'menu-row';

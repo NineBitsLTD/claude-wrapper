@@ -79,7 +79,7 @@ const CLAUDE_BIN = process.env.CLAUDE_BIN || 'claude';
 // The default project folder (the page names its own): standalone the current one, in VS Code home.
 const WORK_DIR = expandHome(process.env.CLAUDE_CWD || (STANDALONE ? process.cwd() : os.homedir()));
 const INDEX_HTML = path.join(__dirname, 'public', 'index.html');
-const I18N_JS = path.join(__dirname, 'public', 'i18n.js');
+const PAGE_JS = { '/i18n.js': path.join(__dirname, 'public', 'i18n.js'), '/lang.js': path.join(__dirname, 'public', 'lang.js') };
 // Subagents of the main agent in the background (CLAUDE_CODE_FORK_SUBAGENT=1 for the runs).
 const BACKGROUND_AGENTS = process.env.CLAUDE_WEB_BACKGROUND_AGENTS !== '0';
 // How long a chat's claude process waits for the next message after an answer (0 = exit at once).
@@ -1330,9 +1330,9 @@ async function route(req, res) {
       res.end(html);
     });
   }
-  if (req.method === 'GET' && url.pathname === '/i18n.js') {
-    // The page's UI language: its Russian dictionary and translation helpers.
-    return fs.readFile(I18N_JS, (err, js) => {
+  if (req.method === 'GET' && Object.hasOwn(PAGE_JS, url.pathname)) {
+    // The page's UI language (its dictionaries and helpers) and the language of a text.
+    return fs.readFile(PAGE_JS[url.pathname], (err, js) => {
       if (err) return sendJson(res, 500, { error: err.message });
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
       res.end(js);

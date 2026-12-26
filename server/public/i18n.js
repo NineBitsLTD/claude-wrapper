@@ -9,7 +9,8 @@
  * - tl(text, ...args): the translation of `text` (itself when there is none), with {0}, {1}…
  *   replaced by the arguments.
  * - tlIn(lang, text, ...args): the same in a given language, whatever the UI's — for spoken phrases,
- *   which follow the language of the message: that language's entry, else the UI's, else English.
+ *   which follow the language of the message: that language's entry, else the UI's, else English;
+ *   in a language without a dictionary here — English.
  * - tlMsg(message): a message from elsewhere (the server's errors are English): the exact entry,
  *   else the first entry with {0}… whose pattern matches it, else the message as is.
  * - tn(n, 'one|other'): a plural form with {0} = n; the Russian and Ukrainian entries have three
@@ -984,7 +985,8 @@ const I18N_RU = {
   "Continuing on the project {0}": "Продолжаю по проекту {0}",
   "Continuing": "Продолжаю",
   "Translation": "Перевод",
-  "Language": "Язык",
+  "Preferred language": "Приоритетный язык",
+  "Claude’s messages are translated into it, and a text with words of several languages is read in it. A text that has words of it already isn’t translated.": "На него переводятся сообщения Claude, и на нём читается текст, где слова на нескольких языках. Текст, в котором уже есть слова на этом языке, не переводится.",
   "As in VS Code ({0})": "Как в VS Code ({0})",
   "Incoming messages": "Входящие сообщения",
   "My messages into English": "Мои сообщения — на английский",
@@ -1958,7 +1960,8 @@ const I18N_UK = {
   "Continuing on the project {0}": "Продовжую щодо проєкту {0}",
   "Continuing": "Продовжую",
   "Translation": "Переклад",
-  "Language": "Мова",
+  "Preferred language": "Пріоритетна мова",
+  "Claude’s messages are translated into it, and a text with words of several languages is read in it. A text that has words of it already isn’t translated.": "На неї перекладаються повідомлення Claude, і нею читається текст, де слова кількома мовами. Текст, у якому вже є слова цією мовою, не перекладається.",
   "As in VS Code ({0})": "Як у VS Code ({0})",
   "Incoming messages": "Вхідні повідомлення",
   "My messages into English": "Мої повідомлення — англійською",
@@ -1984,8 +1987,8 @@ function tl(text, ...args) {
 }
 
 function tlIn(lang, text, ...args) {
-  if (lang === 'en') return fillIn(text, args);
   const dict = I18N_ALL[lang];
+  if (!dict) return fillIn(text, args);
   return fillIn(hasEntry(dict, text) ? dict[text] : hasEntry(I18N, text) ? I18N[text] : text, args);
 }
 
