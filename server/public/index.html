@@ -3862,6 +3862,9 @@
         .replace(/\|/g, ', ')
         .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '')
         .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, '$1')
+        // A mark that begins a word (".gitignore", "~/.claude", "foo().bar") ends no sentence, but a
+        // voice would pause at it; one inside a word ("index.html", "1.16.0") the voices know.
+        .replace(/(?<![\p{L}\p{N}_.!?…])[.!?…]+(?=[\p{L}_])/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim();
       if (limit && t.length > limit) {
@@ -3872,11 +3875,14 @@
       return t;
     }
 
+    /** The sentences of a text, each with the space after it. A mark ends one only before a space: not in a file's name, a path or a version. */
+    const sentencesOf = (text) => text.split(/(?<=[.!?…]["'»”’)\]]*\s+)(?=\S)/u);
+
     /** Splits into sentence-sized chunks (Chrome stops long utterances midway). */
     function chunks(text) {
       const out = [];
       let buf = '';
-      for (const part of text.match(/[^.!?…]+[.!?…]*\s*/g) || [text]) {
+      for (const part of sentencesOf(text)) {
         if (buf && (buf + part).length > CHUNK_CHARS) { out.push(buf.trim()); buf = ''; }
         buf += part;
       }
@@ -4199,6 +4205,7 @@
         if (current?.cat === 'doc') cancelCurrent();
         pump();
       },
+      sentences: sentencesOf,
       /** Whether a message can be read aloud now (the speech isn't off in TTS / STT Aloud). */
       get canRead() { return supported && !(useHost() && !host.enabled); },
       /** Reads a text from its start, whole, whatever the voice switches say: it was asked for. */
@@ -4381,10 +4388,10 @@
     }
 
     const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
-    /** What is surely finished of a text still coming in: all its sentences but the last. */
+    /** What is surely finished of a text still coming in: all its sentences but the last (each ends before a space: "src/.DS_Store" is one word). */
     function finishedPart(text) {
       let last = 0;
-      for (const s of sentences.segment(text)) last = s.index;
+      for (const s of sentences.segment(text)) if (/\s/.test(text[s.index - 1])) last = s.index;
       return text.slice(0, last);
     }
 
@@ -9740,8 +9747,7 @@
     }
 
     /** A block's text as phrases (sentences); "4.7k", "app.js" or "v2.1" don't end one. */
-    // (A mark followed directly by a letter or digit is inside a token — like split() on the server.)
-    const phrasesOf = (text) => text.match(/(?:[^.!?…]|[.!?…](?=[\p{L}\p{N}]))+[.!?…]*/gu)?.map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x)) || [];
+    const phrasesOf = (text) => voice.sentences(text).map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x));
 
     /** (Re)starts the voice at phrase `from` (a jump drops what was queued). */
     function playFrom(from) {
