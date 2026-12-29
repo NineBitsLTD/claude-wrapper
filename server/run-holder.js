@@ -15,7 +15,9 @@
  *
  * Without a client claude goes on working for GRACE_MS (a reload takes seconds, a closed window
  * doesn't come back), then it is stopped. The record of the run (<data dir>/.run/holders/) is what
- * the next extension host finds it by; it goes when claude does.
+ * the next extension host finds it by; it goes when claude does. A program started from claude that
+ * goes on with claude's output open (a dev server) doesn't keep the holder: it ends DRAIN_MS after
+ * claude.
  *
  * Sleep: the machine stops everything by itself, but between its naps (dark wakes, no display and
  * often no network) processes run for a few seconds and a claude in the middle of a request would
@@ -31,6 +33,7 @@ const { StringDecoder } = require('string_decoder');
 const GRACE_MS = 3 * 60000;
 const FIRST_CLIENT_MS = 30000;
 const PARTIAL_LIMIT = 8 * 1024 * 1024;
+const DRAIN_MS = 2000; // after claude's end: for the rest of its output
 const TICK_MS = 1000;
 const SLEPT_AFTER_MS = 5000; // a tick this late: the machine was asleep
 const CHECK_MS = 3000; // while paused: how often to look whether claude can go on
@@ -153,11 +156,16 @@ function main({ bin, args, cwd, env, sock, recordFile, logFile, runId, prompt, s
     });
     child.stderr.on('data', (c) => send({ e: c.toString('utf8') }));
     child.on('error', (e) => { spawnError = e.message; send({ err: e.message }); });
-    child.on('close', (code, signal) => {
+    const ended = (code, signal) => {
+      if (exited) return;
       exited = [code, signal];
       send({ x: exited });
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       leave();
-    });
+    };
+    child.on('close', ended);
+    child.on('exit', (code, signal) => setTimeout(ended, DRAIN_MS, code, signal));
   }
 
   function resume() {
