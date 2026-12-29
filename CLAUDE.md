@@ -78,7 +78,9 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   With the Translator extension (`ninebits.translator`, its API; extension.js `translator`) a button
   before the speaker's turns translation on:
   Claude's messages and thinking are shown and spoken translated, the original a click away (the
-  thinking as it comes in, sentence by sentence; a block from history when it is opened); the
+  thinking only for somebody: as it comes in, sentence by sentence, while its block is open or read
+  aloud in this window, else when the block is opened, like one from history; a request nobody waits
+  for any more is cancelled); the
   user's messages can go to Claude in English. The preferred language (VS Code's or one of the list) is
   chosen in the gear menu (the page's `language`), for the translation and the voice both: a text with
   words of several languages is read in it, by one voice from start to end; a message that has words of

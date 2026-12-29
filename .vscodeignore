@@ -1,6 +1,7 @@
 .git/**
 .gitignore
 CLAUDE.md
+docs/**
 **/._*
 server/.run/**
 server/.env

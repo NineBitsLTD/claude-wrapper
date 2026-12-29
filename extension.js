@@ -1606,7 +1606,8 @@ const ALOUD_ID = 'ninebits.tts-stt-aloud';
  * The chat's translation: the Translator extension, when installed, translates on the device (its
  * API: translate, detectLanguage, canTranslate, onDidChangeModels). The page asks with
  * { type: 'translate', op: 'text', id, text, to } and gets { type: 'translate', id, text } or
- * { skipped } (already in that language) or { error, code, from, to }; op 'languages' answers
+ * { skipped } (already in that language) or { error, code, from, to }; op 'cancel' with the `id`
+ * ends what the page no longer waits for (no answer comes); op 'languages' answers
  * { languages }, 'models' shows its side bar; { type: 'translatorInfo', info: { available, uiLang } }
  * tells the page whether to offer it. It is activated only when first needed.
  */
@@ -1641,13 +1642,13 @@ const translator = {
     return TRANSLATE_INTO.filter((_, i) => flags[i]);
   },
   /** { text } or { skipped }: the language of the text is told without its code, or code would decide it. */
-  async translate(text, to) {
+  async translate(text, to, signal) {
     const api = await this.get();
     if (!api) throw new Error(t('the extension is not available'));
     const prose = text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]+`/g, ' ').trim();
     const from = api.detectLanguage(prose || text);
     if (from === to) return { skipped: true };
-    return { text: await api.translate(text, { from, to, markdown: true }) };
+    return { text: await api.translate(text, { from, to, markdown: true, signal }) };
   },
   reset() {
     this.watch?.dispose();
@@ -1857,6 +1858,7 @@ class ChatView {
     this.ready = false;
     this.queue = [];
     this.requests = new Map(); // the page's open fetches: id -> { abort }
+    this.translations = new Map(); // the page's requests to the Translator: id -> AbortController
     this.state = { cwd: null, sessionId: null, title: '', runId: null };
     this.onState = () => {};
     this.onMcp = () => {};
@@ -1881,6 +1883,8 @@ class ChatView {
   endRequests() {
     for (const r of this.requests.values()) r.detach();
     this.requests.clear();
+    for (const abort of this.translations.values()) abort.abort();
+    this.translations.clear();
   }
   /** To the page, or queued until it says it is ready. */
   post(msg) {
@@ -1958,11 +1962,18 @@ class ChatView {
   /** The page's translation through the Translator extension (see `translator`). */
   async translation(m) {
     if (m.op === 'models') return vscode.commands.executeCommand('translator.panel.focus').then(undefined, () => {});
-    const reply = (r) => this.view?.webview.postMessage({ target: 'claude-wrapper', type: 'translate', id: m.id, ...r });
+    if (m.op === 'cancel') { this.translations.get(m.id)?.abort(); this.translations.delete(m.id); return; }
+    const abort = new AbortController();
+    this.translations.set(m.id, abort);
+    const reply = (r) => {
+      if (this.translations.get(m.id) !== abort) return; // cancelled, or asked by a page that is gone
+      this.translations.delete(m.id);
+      this.view?.webview.postMessage({ target: 'claude-wrapper', type: 'translate', id: m.id, ...r });
+    };
     if (m.op === 'languages') return reply({ languages: await translator.languages().catch(() => []) });
     if (m.op !== 'text' || typeof m.text !== 'string' || !/^[a-z]{2,3}$/.test(m.to || '')) return reply({ error: 'Bad request' });
     try {
-      reply(await translator.translate(m.text, m.to));
+      reply(await translator.translate(m.text, m.to, abort.signal));
     } catch (e) {
       reply({ error: e.message || String(e), code: e.code, from: e.from, to: e.to });
     }

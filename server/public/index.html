@@ -4262,13 +4262,15 @@
        * Reads one thinking block (its summary), given as one text or part by part, each part queued
        * as soon as it is ready: the words about the project go with the first part, and the limit
        * of a reading holds for the whole block. Once the preferred language was in it, the rest is
-       * read in it too. `known`: the language a part was translated into.
+       * read in it too. `known`: the language a part was translated into. `goesOn()`: whether
+       * what comes next would be read.
        */
       thinkingReader() {
         const REST = 'The rest is in the thinking block.';
         let used = 0, over = false, lang = null;
-        return (md, known) => {
-          if (over || !md?.trim() || !on('thinking')) return;
+        const goesOn = () => !over && on('thinking');
+        return Object.assign((md, known) => {
+          if (!goesOn() || !md?.trim()) return;
           const first = !used;
           if (lang !== language.current || known) lang = speechLang(md, known);
           const whole = speakable(md, lang, REST, 0);
@@ -4277,7 +4279,7 @@
           if (!first && over) return enqueue([{ cat: 'thinking', lang, text: tlIn(lang, REST) }]);
           const text = first ? speakable(md, lang, REST) : whole;
           if (text) enqueue(first ? prefixed('thinking', text, lang, 'Regarding the project {0}, I think: {1}', 'Thinking — {0}') : chunks(text).map((t) => ({ cat: 'thinking', lang, text: t })));
-        };
+        }, { goesOn });
       },
       /** A tool call of the main agent is starting; only the latest pending one is kept. */
       tool(block) {
@@ -4312,9 +4314,9 @@
    * (`language`, the gear menu's), the original a click away, and the user's messages go to Claude in English (the original stays in
    * the bubble). The texts go to the extension (messages 'translate', extension.js `translator`).
    * Blocks are translated one after another, so that they are spoken in their order; a thinking
-   * block already as it comes in; one from history when it is opened (translations aren't stored).
-   * A thinking block is read as it comes in too, with or without translation, each finished part
-   * queued for speech at once.
+   * block already as it comes in, while it is open or read aloud; else, like one from history, when
+   * it is opened (translations aren't stored). A thinking block is read as it comes in too, with or
+   * without translation, each finished part queued for speech at once.
    * What has words of that language already stays as it is, and so does what can't be translated,
    * with the reason under it.
    */
@@ -4334,11 +4336,17 @@
     const active = (kind) => on() && opts[kind];
     const reason = (r) => (r.code === 'NO_MODEL' && r.from && r.to ? tl('no model translates from {0} to {1}', language.name(r.from), language.name(r.to)) : r.error);
 
-    function ask(fields) {
+    /** Asks the extension; aborted (`signal`): { cancelled }. What nobody waits for any more doesn't hold up the next requests. */
+    function ask(fields, signal) {
+      if (signal?.aborted) return Promise.resolve({ cancelled: true });
       return new Promise((resolve) => {
         const id = ++seq;
-        const timer = setTimeout(() => { waits.delete(id); resolve({ error: tl('no answer from the Translator') }); }, TIMEOUT_MS);
-        waits.set(id, (r) => { clearTimeout(timer); resolve(r); });
+        const answer = (r) => { clearTimeout(timer); signal?.removeEventListener('abort', drop); waits.delete(id); resolve(r); };
+        const giveUp = (r) => { toHost({ type: 'translate', op: 'cancel', id }); answer(r); };
+        const drop = () => giveUp({ cancelled: true });
+        const timer = setTimeout(() => giveUp({ error: tl('no answer from the Translator') }), TIMEOUT_MS);
+        signal?.addEventListener('abort', drop);
+        waits.set(id, answer);
         toHost({ type: 'translate', id, ...fields });
       });
     }
@@ -4372,15 +4380,17 @@
     /**
      * Translates a block shown in `body`; resolves to the text to speak and, when it is a
      * translation, its language: { text, lang }. `restore` brings the original back when the block
-     * shows a partial translation (`begun`) and the whole one doesn't come.
+     * shows a partial translation (`begun`) and the whole one doesn't come. Aborted (`signal`), it
+     * leaves the block as it is: { cancelled }.
      */
-    async function translateBlock(body, text, kind, { restore = () => {}, begun = false } = {}) {
+    async function translateBlock(body, text, kind, { restore = () => {}, begun = false, signal } = {}) {
       const asIs = () => { restore(); return { text }; };
       if (!active(kind) || !body?.isConnected || !text.trim() || (!begun && language.spokenIn(text))) return asIs();
       const note = addNote(body, tl('Translating…'));
       const lang = language.current;
-      const r = await ask({ op: 'text', text, to: lang });
+      const r = await ask({ op: 'text', text, to: lang }, signal);
       note.remove();
+      if (r.cancelled) return r;
       if (r.error) { asIs(); addNote(body, '⚠️ ' + tl('Not translated: {0}', reason(r))); return { text }; }
       if (r.skipped || !r.text) return asIs();
       showTranslated(body, text, r.text);
@@ -4396,57 +4406,101 @@
     }
 
     /**
-     * A block still coming in, drawn in `body`: push() takes all of its text so far; its finished
-     * sentences are translated meanwhile and the rest is shown as it came. The whole finished part
-     * goes each time: the Translator remembers the sentences it has translated, and tells the
-     * language by more text, so what it translated before stays the beginning of its answer. Each
-     * new finished part goes to `read` (its text and, translated, its language) at once, translated
-     * or, without a translation, as it is, in the order of the blocks. finish() resolves, in the
-     * block's turn, to what is left to read ([text, language]). A block isn't translated once it has words of the preferred language,
-     * unless its translation has begun by then.
+     * A thinking block still coming in, drawn in `body`: push() takes all of its text so far. It is
+     * translated only for somebody: while the block is open (`seen`) or its voice reads it
+     * (`heard`); look() tells that this has changed. Each new finished part goes to `read` (its
+     * text and, translated, its language) at once, in the order of the blocks.
+     *
+     * The whole finished part is asked for each time: the Translator remembers the sentences it has
+     * translated, and tells the language by more text, so what it translated before stays the
+     * beginning of its answer. A folded block whose beginning went by untranslated is translated
+     * from there on, for the voice; opened, from its start. A block isn't translated once it has
+     * words of the preferred language, unless its translation has begun by then.
+     *
+     * finish(aloud) resolves, in the block's turn, to { rest, later, begun }: what is left to read
+     * ([text, language]; `aloud` false: nobody reads it), and whether the block still has to be
+     * translated when it is opened (`begun`: it shows a translated beginning).
      */
-    function stream(body, kind, read) {
-      let text = '', source = '', translated = '', closed = false, pumping = null;
-      let readOf = 0, readOfOriginal = 0; // how much of the translation, and of the text it is of, went to `read`
-      const draw = () => { body.innerHTML = renderMarkdown(translated + text.slice(source.length)); };
-      /** What is new to read, [text, language]: of the translation, or of the text when there is none or the block began without one. */
-      function fresh(whole, translation, lang) {
-        const asIs = !translation || (readOfOriginal && !readOf);
-        const out = asIs ? [whole.slice(readOfOriginal)] : [translation.slice(readOf), lang];
-        if (!asIs) readOf = translation.length;
-        readOfOriginal = whole.length;
-        return out;
+    function stream(body, kind, { read, heard, seen }) {
+      let text = '', closed = false, pumping = null, asking = null, listened = true;
+      let from = 0, done = 0, translated = '', begun = false; // the translation of text.slice(from, done)
+      let passed = 0; // how much of the text went to `read`, or by while nobody needed it
+      let spoken = 0; // the same place in `translated`; null: not known, it went by untranslated
+      const wanted = () => active(kind) && (seen() || (listened && heard()));
+      const translates = (end) => wanted() && (begun || !language.spokenIn(text.slice(0, end)));
+      const original = () => { body.innerHTML = renderMarkdown(text); };
+      const draw = () => { if (from) original(); else body.innerHTML = renderMarkdown(translated + text.slice(done)); };
+      /** Before translating on: from the start for a block that is seen, else from where the voice is. */
+      function resume() {
+        if (seen() ? !from : done === passed) return;
+        from = done = seen() ? 0 : passed;
+        translated = '';
+        spoken = from === passed ? 0 : null;
+      }
+      /** What is new to read up to `end`; `whole`: the translation of all from `from` on, if there is one. */
+      async function fresh(end, whole, lang, signal) {
+        const part = text.slice(passed, end);
+        if (!whole) return [part];
+        if (spoken !== null) return [whole.slice(spoken), lang];
+        const r = listened && heard() && part.trim() ? await ask({ op: 'text', text: part, to: lang }, signal) : {};
+        return r.text ? [r.text, lang] : [part];
       }
       async function pump() {
         while (!closed && body.isConnected) {
-          const part = finishedPart(text);
-          const translating = active(kind) && (!!source || !language.spokenIn(part));
-          if (part.length <= (translating ? source.length : readOfOriginal)) return;
+          const end = finishedPart(text).length;
+          const translating = translates(end);
+          if (translating) resume();
+          if (end <= (translating ? done : passed)) return;
           const lang = language.current;
-          const r = translating ? await ask({ op: 'text', text: part, to: lang }) : {};
-          if (r.error) { closed = true; return; } // finish() shows the reason
+          let r = {}, next = [];
           if (translating) {
-            source = part;
-            translated = r.text || part;
+            const { signal } = (asking = new AbortController());
+            r = await ask({ op: 'text', text: text.slice(from, end), to: lang }, signal);
+            if (r.cancelled) continue;
+            if (r.error) { closed = true; return; } // finish() shows the reason
+            begun = true;
+            translated = r.text || text.slice(from, end);
+            done = end;
             draw();
           }
+          if (!active(kind) || wanted()) next = await fresh(end, r.text, lang, asking?.signal);
           if (closed) return; // after finish() it goes with the rest, in its turn
-          const next = fresh(part, r.text, lang);
-          after(() => read(...next));
+          passed = end;
+          spoken = r.text ? r.text.length : null;
+          if (next[0]) after(() => read(...next));
         }
+      }
+      function look() {
+        if (!wanted()) asking?.abort();
+        if (text && !pumping && !closed) pumping = pump().finally(() => { pumping = null; });
       }
       return {
         push(full) {
           text = full;
           draw();
-          if (!pumping && !closed) pumping = pump().finally(() => { pumping = null; });
+          look();
         },
-        finish() {
+        look,
+        finish(aloud = true) {
           closed = true;
+          listened = aloud;
+          look();
           return after(async () => {
             await pumping;
-            const whole = await translateBlock(body, text, kind, { restore: () => { body.innerHTML = renderMarkdown(text); }, begun: !!source });
-            return fresh(text, whole.lang ? whole.text : '', whole.lang);
+            const end = text.length, nobody = () => ({ rest: [''], later: true, begun });
+            if (active(kind) && !wanted()) return nobody();
+            const { signal } = (asking = new AbortController());
+            if (translates(end)) {
+              resume();
+              if (from) {
+                const lang = language.current;
+                const r = await ask({ op: 'text', text: text.slice(from), to: lang }, signal);
+                return r.cancelled ? nobody() : { rest: await fresh(end, r.text, lang, signal), later: true, begun };
+              }
+            }
+            const whole = await translateBlock(body, text, kind, { restore: original, begun, signal });
+            if (whole.cancelled) return nobody();
+            return { rest: await fresh(end, whole.lang && whole.text, whole.lang, signal), later: !active(kind), begun: false };
           });
         },
       };
@@ -4532,10 +4586,7 @@
       },
       /** The extension's answer to a request. */
       reply(m) {
-        const handle = waits.get(m.id);
-        if (!handle) return;
-        waits.delete(m.id);
-        handle(m);
+        waits.get(m.id)?.(m);
       },
       closeMenu() { if (!menu.hidden) toggleMenu(false); },
     };
@@ -5600,14 +5651,25 @@
     return d;
   }
 
-  /** A thinking block from history: translated when first opened with the translation on. */
-  function translateOnOpen(block, text) {
-    const opened = () => {
-      if (!block.open || !translation.active('thinking')) return;
-      block.removeEventListener('toggle', opened);
-      translation.now(block.querySelector('.think-body'), text, 'thinking');
-    };
-    block.addEventListener('toggle', opened);
+  /**
+   * A thinking block from history, or one that came in while nobody needed its translation:
+   * translated when first opened with the translation on (`begun`: it shows a translated beginning);
+   * folded before the translation came, the next time.
+   */
+  function translateOnOpen(block, text, begun = false) {
+    const body = block.querySelector('.think-body');
+    let asking = null;
+    async function toggled() {
+      if (!block.open) return asking?.abort();
+      if (asking || !translation.active('thinking')) return;
+      asking = new AbortController();
+      const { cancelled } = await translation.now(body, text, 'thinking', { begun, signal: asking.signal, restore: () => { if (begun) body.innerHTML = renderMarkdown(text); } });
+      asking = null;
+      if (!cancelled) block.removeEventListener('toggle', toggled);
+      else if (block.open) toggled();
+    }
+    block.addEventListener('toggle', toggled);
+    toggled(); // it may have been opened meanwhile
   }
 
   /**
@@ -5617,12 +5679,27 @@
    */
   function startThinking(state) {
     clearInterval(state.thinkTimer);
-    state.thinkEl = thinkingBlock();
-    state.thinkRead = state.replaying ? () => {} : voice.thinkingReader(); // a page coming back: heard before
-    state.thinkStream = translation.stream(state.thinkEl.querySelector('.think-body'), 'thinking', state.thinkRead);
+    const block = state.thinkEl = thinkingBlock();
+    // A page coming back: heard before.
+    const read = state.thinkRead = state.replaying ? Object.assign(() => {}, { goesOn: () => false }) : voice.thinkingReader();
+    state.thinkStream = translation.stream(block.querySelector('.think-body'), 'thinking', { read, heard: read.goesOn, seen: () => block.open });
+    block.addEventListener('toggle', state.thinkStream.look);
     Object.assign(state,{ think: '', thinkTokens: 0, thinkStarted: Date.now() });
     // The estimate comes in bursts with the summary's chunks: the time ticks on in between.
     state.thinkTimer = setInterval(() => { if (state.thinkEl?.isConnected) thinkingLabel(state, false); else clearInterval(state.thinkTimer); }, 1000);
+  }
+
+  /** The thinking block is complete, or cut off by a stop (`aloud` false: the rest isn't read). */
+  function endThinking(state, aloud = true) {
+    const { thinkEl: block, thinkRead: read, thinkStream: stream, think: text } = state;
+    clearInterval(state.thinkTimer);
+    if (text.trim()) thinkingLabel(state, true);
+    state.thinkEl = null;
+    if (!text.trim()) return block.remove(); // without summaries it carries no text: nothing to show
+    stream.finish(aloud).then(({ rest, later, begun }) => {
+      if (later) translateOnOpen(block, text, begun);
+      if (aloud) read(...rest);
+    });
   }
 
   function thinkingLabel(state, done) {
@@ -5765,11 +5842,7 @@
           break;
         }
         if (e.type === 'content_block_stop' && state.thinkEl) {
-          clearInterval(state.thinkTimer);
-          // Without summaries a thinking block carries no text: nothing to show.
-          if (!state.think.trim()) state.thinkEl.remove();
-          else { const read = state.thinkRead; thinkingLabel(state, true); state.thinkStream.finish().then((rest) => read(...rest)); }
-          state.thinkEl = null;
+          endThinking(state);
           break;
         }
         if (e.type === 'content_block_start' && e.content_block?.type === 'text') {
@@ -5960,11 +6033,7 @@
       clearTasks();
       voice.clear();
       // A thinking block cut off by a stop gets its final line (or goes, if it had no text).
-      clearInterval(state.thinkTimer);
-      if (state.thinkEl) {
-        if (state.think?.trim()) { thinkingLabel(state, true); state.thinkStream.finish(); } else state.thinkEl.remove();
-        state.thinkEl = null;
-      }
+      if (state.thinkEl) endThinking(state, false);
       controller = null;
       account.settle();
       runId = null;
