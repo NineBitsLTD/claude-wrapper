@@ -1,6 +1,6 @@
 # Plan — translate only what somebody reads or hears
 
-Written on 2026-12-29 for version 1.16.1. Status: implemented and checked in version 1.16.2 (not released), except for the part under "Later".
+Written on 2026-12-29 for version 1.16.1. Status: done in 1.16.2, installed on the same day. The idea under "Later" was not a part of it and is not done.
 
 ## Context
 
@@ -14,7 +14,7 @@ Thinking from history is already translated only when its block is opened (`tran
 
 Measured on 2026-12-29 with three windows and a working Claude in each: the Translator kept about one processor core busy in every window.
 
-One shared process with the models for all windows is a task of the Translator (`docs/plans/plan-shared-engine.md` in its repository). This plan does not depend on it.
+One shared process with the models for all windows is a task of the Translator (`docs/plans/completed/plan-shared-engine.md` in its repository, done in 1.4.0). This plan does not depend on it.
 
 ## Rule
 
