@@ -943,7 +943,7 @@
    */
   const TAB_KEYS = {
     'claude.cwd': 'seed', 'claude.model': 'seed', 'claude.effort': 'seed', 'claude.ultracode': 'seed', 'claude.permMode': 'seed',
-    'claude.sessionId': 'tab', 'claude.tabId': 'tab',
+    'claude.sessionId': 'tab', 'claude.tabId': 'tab', 'claude.opened': 'tab',
   };
   // The chat's settings (speech, microphone, translation, the gear menu) are seeded the same way: a
   // change in one window's chat (a tab's, in a browser) leaves the chats of the others as they are.
@@ -1365,10 +1365,24 @@
     loadCliDefaults();
     usageMeter.refresh();
     renderMeta();
-    if (sessionId) await loadSession(sessionId, { quiet: true });
+    const latest = await latestOfOpened();
+    if (latest) await loadSession(latest.id, { quiet: true, title: latest.title });
+    else if (sessionId) await loadSession(sessionId, { quiet: true });
     refreshHistoryCount();
   }).catch((e) => el('div', 'error', tl('Server unavailable: {0}', e.message)))
     .finally(() => { promptEl.disabled = sendBtn.disabled = false; promptEl.focus(); sidePanel.refresh(); viewer.syncProject(); });
+
+  /**
+   * In VS Code: the latest conversation of a project just opened from the list of projects (`opened`:
+   * when; the page's own reload goes on with the conversation it had), or null.
+   */
+  async function latestOfOpened() {
+    const opened = EMBED && window.CW?.opened;
+    if (!opened || store.get('claude.opened') === String(opened)) return null;
+    store.set('claude.opened', String(opened));
+    const d = await getJson('/api/sessions?limit=1&cwd=' + encodeURIComponent(cwd)).catch(() => null);
+    return d?.sessions[0] || null;
+  }
 
   function shortPath(p) {
     return homeDir && p.startsWith(homeDir) ? '~' + p.slice(homeDir.length) : p;

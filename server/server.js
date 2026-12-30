@@ -1440,7 +1440,8 @@ async function route(req, res) {
     const d = await sessionsDir(url.searchParams.get('cwd'));
     if (!d) return sendJson(res, 404, { error: 'Folder not found' });
     const projectDir = d.exists ? undefined : (await sessions.projectDirsFor(d.dir))[0];
-    return sendJson(res, 200, { cwd: d.dir, exists: d.exists, projectDir, sessions: await sessions.listSessions(d.dir) });
+    const limit = Number(url.searchParams.get('limit')) || undefined; // the latest ones only
+    return sendJson(res, 200, { cwd: d.dir, exists: d.exists, projectDir, sessions: await sessions.listSessions(d.dir, limit) });
   }
   if (req.method === 'POST' && url.pathname === '/api/session/delete') {
     const body = await readJsonBody(req).catch(() => null);

@@ -10,9 +10,11 @@
  *   the page or the window finds them again, a window closed for good ends them after a few minutes.
  * - Activity bar "Projects": one webview view (Sidebar; a single view, so its title and the refresh
  *   button sit in the container's title bar). The projects are its main list (a click opens the
- *   folder in VS Code; a folder that is gone asks where the project went and moves its history;
+ *   folder in VS Code, the chat starting with its latest conversation; a folder that is gone asks
+ *   where the project went and moves its history;
  *   buttons: a new window, move the history); under it the collapsible sections History (sessions of
- *   this window's folder; a click opens one in the chat, the trash moves it to the Trash; a search box
+ *   this window's folder; a click opens one in the chat and shows the Explorer, the trash moves it to
+ *   the Trash; a search box
  *   through what was said in them, server/session-index.js, a found place opens in the preview),
  *   Processes and Subagents (a click opens the details in an editor preview, Preview; a subagent's
  *   are a tree under a progress bar, AgentSubject: a workflow's phases, agents, their steps, a step's
@@ -573,7 +575,7 @@ class ProjectsView extends Section {
     const p = this.data?.find((x) => (x.dir || x.cwd) === key);
     if (!p) return;
     if (type === 'open') openProject(p);
-    else if (type === 'window') vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(p.cwd), { forceNewWindow: true });
+    else if (type === 'window') openProjectFolder(p.cwd, true);
     else if (type === 'relink') relinkProject(p);
   }
 }
@@ -694,14 +696,14 @@ class HistoryView extends Section {
       const [kind, id, uuid] = String(key).split(':');
       const s = r.sessions?.find((x) => x.id === id);
       if (!s || type !== 'open') return;
-      if (kind === 's') return vscode.commands.executeCommand('claudeWrapper.openSession', { id: s.id, title: s.title });
+      if (kind === 's') return openFromHistory(s.id, s.title);
       const hit = s.hits.find((h) => h.uuid === uuid);
       if (hit) Preview.show(new SessionHitSubject(s, hit, r.stems));
       return;
     }
     const s = this.data?.find((x) => x.id === key);
     if (!s) return;
-    if (type === 'open') vscode.commands.executeCommand('claudeWrapper.openSession', s);
+    if (type === 'open') openFromHistory(s.id, s.title || '');
     else if (type === 'delete') deleteSession(s);
   }
 }
@@ -1033,6 +1035,12 @@ async function mcpAction(s, type) {
   preview?.sync(mcpView);
 }
 
+/** A conversation chosen in the History: opened in the chat, and the side bar goes on to the project's files. */
+async function openFromHistory(id, title) {
+  if (sidebar.visible) await vscode.commands.executeCommand('workbench.view.explorer');
+  await openSessionInChat(id, title);
+}
+
 async function openSessionInChat(id, title) {
   await chat.reveal();
   chat.post({ type: 'loadSession', id, title });
@@ -1227,7 +1235,7 @@ class SessionHitSubject {
       (it.translation ? `<details><summary>${esc(t('Original'))}</summary><pre>${markWords(it.text, this.stems)}</pre></details>` : '') + '</div>').join('');
   }
   act(type) {
-    if (type === 'open') openSessionInChat(this.s.id, this.s.title);
+    if (type === 'open') openFromHistory(this.s.id, this.s.title);
   }
 }
 
@@ -1863,6 +1871,7 @@ class ChatView {
     this.onState = () => {};
     this.onMcp = () => {};
     this.mic = null; // the page's listening under way: { id }
+    this.opened = takeOpened(); // the first page starts with the project's latest conversation
   }
   resolveWebviewView(view) {
     this.view = view;
@@ -1877,7 +1886,8 @@ class ChatView {
     this.endRequests();
     aloud.stop();
     this.stopMic();
-    this.view.webview.html = chatHtml(this.view.webview);
+    this.view.webview.html = chatHtml(this.view.webview, this.opened);
+    this.opened = 0;
   }
   /** The page is gone or reloading: its open requests end, a chat's run goes on without it. */
   endRequests() {
@@ -2058,13 +2068,13 @@ class ChatView {
  * nonce), window.CW (what a browser reads from the URL), the fetch shim first and i18n.js and lang.js
  * from the extension's files.
  */
-function chatHtml(webview) {
+function chatHtml(webview, opened) {
   const nonce = crypto.randomBytes(16).toString('base64');
   const uri = (name) => webview.asWebviewUri(vscode.Uri.file(path.join(PUBLIC_DIR, name)));
   const src = webview.cspSource;
   const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src ${src} 'unsafe-inline'; img-src ${src} data: blob: https:; ` +
     `media-src ${src} data: blob:; font-src ${src} data:; connect-src ${src} data: blob:;`;
-  const params = { embed: 'vscode', lang: LANG, ...(folder() ? { cwd: folder() } : {}) };
+  const params = { embed: 'vscode', lang: LANG, ...(folder() ? { cwd: folder() } : {}), ...(opened ? { opened } : {}) };
   const head = `<meta http-equiv="Content-Security-Policy" content="${csp}">\n` +
     `<script nonce="${nonce}">window.CW = ${JSON.stringify(params).replace(/</g, '\\u003c')};</script>\n` +
     `<script nonce="${nonce}" src="${uri('vscode-shim.js')}"></script>\n`;
@@ -2079,12 +2089,29 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 // ---------------------------------------------------------------------------------------------
 // Commands
 
+const OPENED = 'project.opened'; // global state: { cwd, at } of the project being opened
+const OPENED_FOR_MS = 60000;
+
+/** Opens a project's folder: its window starts anew and its chat with the project's latest conversation (takeOpened). */
+async function openProjectFolder(cwd, newWindow = false) {
+  await ctx.globalState.update(OPENED, { cwd, at: Date.now() });
+  await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(cwd), { forceNewWindow: newWindow });
+}
+
+/** At a window's start: when its folder was opened from the list of projects (a time), else 0; told once. */
+function takeOpened() {
+  const opened = ctx.globalState.get(OPENED);
+  if (!opened || opened.cwd !== folder()) return 0;
+  ctx.globalState.update(OPENED, undefined);
+  return Date.now() - opened.at < OPENED_FOR_MS ? opened.at : 0;
+}
+
 async function openProject(p) {
   if (!p) return;
   if (!p.exists) return relinkProject(p);
   if (p.cwd === folder()) return chat.reveal();
   if (!(await whenChatMayLeave(t('Opening the project {0} in this window stops it.', baseName(p.cwd))))) return;
-  await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(p.cwd), { forceNewWindow: false });
+  await openProjectFolder(p.cwd);
 }
 
 /**
@@ -2127,7 +2154,7 @@ async function relinkProject(p) {
     const open = t('Open Folder');
     const choice = await vscode.window.showInformationMessage(parts.length ? t('History moved ({0})', parts.join(', ')) : t('There was nothing to move'), open);
     sidebar.refresh(true);
-    if (choice === open) await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(r.cwd), { forceNewWindow: false });
+    if (choice === open) await openProjectFolder(r.cwd);
   } catch (e) {
     vscode.window.showErrorMessage(t('Could not move the history: {0}', e.message));
   }
@@ -2196,7 +2223,7 @@ function activate(context) {
   cmd('claudeWrapper.loginCode', () => account.enterCode());
   account.refresh();
   cmd('claudeWrapper.openProject', openProject);
-  cmd('claudeWrapper.openProjectNewWindow', (p) => p?.cwd && vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(p.cwd), { forceNewWindow: true }));
+  cmd('claudeWrapper.openProjectNewWindow', (p) => p?.cwd && openProjectFolder(p.cwd, true));
   cmd('claudeWrapper.relinkProject', (p) => p?.dir && relinkProject(p));
   cmd('claudeWrapper.openSession', (s) => s?.id && openSessionInChat(s.id, s.title || ''));
   cmd('claudeWrapper.deleteSession', (session) => session?.id && deleteSession(session));

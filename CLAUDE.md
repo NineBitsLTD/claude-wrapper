@@ -9,7 +9,9 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
   code in its own process (no server, no port); the activity bar container `claudeWrapper`, titled
   Projects, with one webview view — the projects as its main list, then collapsible sections History,
   Processes, Subagents and MCP Servers (one view, so VS Code draws no sashes between them: the view has its own —
-  drag a section's top border, double-click for the default shares, heights remembered; rows of two
+  drag a section's top border, double-click for the default shares, heights remembered; the
+  chat of a project opened from the list starts with its latest conversation (openProjectFolder, `opened`
+  of `window.CW`), a conversation chosen in the History switches to the Explorer (openFromHistory); rows of two
   or three lines; header toggles for finished entries and all
   projects, their icons showing the state; a click on a process, a subagent or an MCP server opens its details in an editor preview;
   a subagent's details are a tree under a progress bar, as the CLI shows them: a workflow's phases → its agents
@@ -95,6 +97,8 @@ Claude Wrapper — a VS Code extension (macOS only) around a copy of Claude-AI's
 - `config/env.example` — settings for the standalone server only.
 - `resources/icon.png` — the extension icon, built by `swift scripts/make-icon.swift` from
   `resources/icon-space.svg` (the picture of babylon-editor's and tts-stt-aloud's icons, label CLAUDE).
+- `docs/plans/` — plans of complex work, each with its status at the top; a finished one is moved to
+  `docs/plans/completed/` and the references to it are changed. Not in the package.
 - `npm run pack` — the .vsix (`@vscode/vsce`, a dev dependency).
 - `media/codicons/` — VS Code's icon font for the webview views (copied from the dev dependency
   `@vscode/codicons` by `npm run codicons`; CC-BY-4.0), so their icons and twisties match VS Code's trees.

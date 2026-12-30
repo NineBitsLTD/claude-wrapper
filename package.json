@@ -2,7 +2,7 @@
   "name": "claude-wrapper",
   "displayName": "Claude Wrapper",
   "description": "%description%",
-  "version": "1.16.2",
+  "version": "1.16.3",
   "publisher": "ninebits",
   "icon": "resources/icon.png",
   "license": "UNLICENSED",
